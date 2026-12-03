@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (e.g., v1.0.0)'
+        description: 'Release tag in the vYYYY.MM.DD-<short-sha> form (upgrade compares the date part)'
         required: true
         type: string
 
@@ -355,8 +355,8 @@ jobs:
             - `zsh.sh` — Zsh configuration installed as `~/.zshrc`
             - `macsmith.sh` — The maintenance binary (becomes `~/.local/bin/macsmith`)
             - `config/` — Default Starship config and shared package-profile manifest
-            - `scripts/` — Nix maintenance helper
-            - `README.md`, `LICENSE`, `ASSETS.md`
+            - `scripts/` — Nix maintenance helper, the macsmith and Nix uninstallers, and the GitHub setup helper
+            - `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `LICENSE`, `ASSETS.md`
             - `VERSION` — Injected by the release pipeline so `install.sh` knows what it is
             
             ### Checksums
