@@ -454,8 +454,8 @@ fi
 if [[ -z "$NIX_VOLUME_ID" ]]; then
   # Confirm the exact volume name before accepting the fallback candidate.
   _cand="$(diskutil list 2>/dev/null | awk '/Nix Store/ { print $NF; exit }' || true)"
-  if [[ -n "$_cand" ]] && diskutil info "$_cand" 2>/dev/null \
-       | awk -F': *' '/Volume Name/ { print $2; exit }' | grep -qx 'Nix Store'; then
+  if [[ -n "$_cand" ]] && grep -qx 'Nix Store' < <(diskutil info "$_cand" 2>/dev/null \
+       | awk -F': *' '/Volume Name/ { print $2; exit }'); then
     NIX_VOLUME_ID="$_cand"
   fi
   unset _cand
@@ -464,7 +464,7 @@ fi
 if [[ -z "$NIX_VOLUME_ID" ]]; then
   log_info "No Nix APFS volume found."
   if [[ -e /nix || -L /nix ]]; then
-    if mount | grep -q ' on /nix '; then
+    if grep -q ' on /nix ' < <(mount); then
       # Never recursively remove an unidentified live /nix mount.
       log_err "/nix is currently mounted but no Nix APFS volume was detected."
       log_err "Refusing to rm -rf a live mount. Unmount and delete it manually:"
