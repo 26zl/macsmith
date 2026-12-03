@@ -32,6 +32,7 @@ jobs:
   check-workflows:
     name: Check All Workflows Status
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       actions: read
@@ -207,6 +208,7 @@ jobs:
   create-release:
     name: Create Release Package
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: [check-workflows]
     # Grant only the permissions needed to publish and attest the release.
     permissions:
