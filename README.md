@@ -58,7 +58,8 @@ Pick newer tags from [Releases](https://github.com/26zl/macsmith/releases).
 - macOS-only: scripts abort on non-Darwin systems.
 - Conservative automation: `NONINTERACTIVE=1` accepts each prompt's default; use `MACSMITH_YES=1` only when you explicitly want "yes" to every prompt.
 - Existing shell files are backed up before replacement, and managed writes use temp-file + rename where corruption would hurt.
-- Remote installer scripts and MacPorts source are version/digest pinned; self-upgrade also verifies GitHub build provenance.
+- The Homebrew, nvm, rustup and Nix installers and the MacPorts source are pinned to a fixed commit or version and checked against a SHA-256, and the swiftly package must carry Swift's Developer ID signature; self-upgrade also verifies GitHub build provenance.
+- The Claude Code, Ollama and OpenCode installers are not pinned: they are the vendors' current scripts, fetched over HTTPS. `update` re-runs Ollama's script unless Homebrew manages Ollama or it is already current.
 - Project files are not edited by `update`; it maintains global tools only and moves package-manager work to a private safe directory when launched inside a project.
 - Nix/APFS removal is guarded: the APFS volume delete always requires typing `yes`, even with `--yes`.
 - `doctor` and `verify` are read-only diagnostics.
@@ -71,7 +72,7 @@ update [target]    # upgrade everything (default) or a single target: brew/macpo
 verify             # health-check every installed tool
 versions           # print versions on one screen
 doctor             # diagnose common setup issues (read-only)
-upgrade            # pull the latest release (SHA-256 + GitHub provenance verified; never rewrites ~/.zshrc)
+upgrade            # pull the latest release (SHA-256 + GitHub provenance verified; rewrites ~/.zshrc after a backup, keeping # USER CUSTOMIZATIONS)
 sys-install        # re-run install.sh (add/remove sysadmin profiles, apply shell-config/~/.zshrc updates)
 dev-tools          # re-run dev-tools.sh (add/remove language toolchains)
 uninstall-profile  # brew-uninstall a sysadmin profile's packages (power-user/crypto/netsec/devops/databases)
@@ -146,7 +147,7 @@ Concrete footprint before you commit to `curl | zsh`. Everything destructive to 
 - Project-local files (`package.json`, `Gemfile`, `go.mod`, `.swift-version`, `.python-version`, `.nvmrc`, …).
 - System Ruby at `/usr/bin/ruby`, system Python, macOS defaults, login items.
 - `~/.ssh/`, `~/.gnupg/`, `~/.aws/`, and everything in `~/.config/` except `starship.toml` when it's missing.
-- `/Applications/`, `/Library/`, `/System/` — macsmith never edits existing files here. (Package managers you opt into still write their own: Homebrew casks install apps, Nix/MacPorts add system components and launch daemons.)
+- `/Applications/`, `/Library/`, `/System/` — macsmith never edits existing files here. (Package managers and vendor installers you opt into still write their own: Homebrew casks install apps, Ollama's installer replaces `/Applications/Ollama.app`, Nix/MacPorts add system components and launch daemons.)
 
 **Reversing it**:
 
@@ -216,14 +217,16 @@ Reload VS Code after changing the settings, or use `"gpuAcceleration": "off"` if
 
 ## Requirements
 
-macOS 13 Ventura or later, on Apple Silicon or Intel. CI runs full tests on
-macOS 15 and macOS 26 (Apple Silicon).
+macOS 13 Ventura or later, on Apple Silicon or Intel. CI runs the core install
+(no profiles, language toolchains or `update`), the read-only commands, the
+uninstaller dry-runs and the regression suite on macOS 15 and macOS 26 (Apple
+Silicon).
 
 Since September 2026, Homebrew treats Intel Macs and macOS 13–14 as
 [Tier 3](https://docs.brew.sh/Support-Tiers): no upstream CI and no new
 bottles. On those setups some formulae (e.g. `fzf`) may have to build from
-source or fail to install, so they are best-effort and covered by the manual
-disposable-VM checklist.
+source or fail to install, so they are best-effort and tested only by hand
+(see Manual Testing in [CONTRIBUTING.md](CONTRIBUTING.md)).
 
 ## Uninstalling
 
