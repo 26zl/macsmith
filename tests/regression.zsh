@@ -586,6 +586,17 @@ else
 fi
 command rm -rf -- "$mysql_tmp"
 
+# Unattended `curl | zsh` runs have no controlling terminal: /dev/tty exists but cannot be opened.
+tty_fn="$(extract_function "$repo_root/bootstrap.sh" _tty_usable)"
+perl -MPOSIX -e 'my $pid = fork; exit 2 unless defined $pid; if ($pid) { waitpid($pid, 0); exit($? >> 8) } POSIX::setsid() or exit 2; exec @ARGV or exit 2' \
+  zsh -fc "$tty_fn"$'\n''_tty_usable' </dev/null >/dev/null 2>&1
+tty_rc=$?
+if [[ -n "$tty_fn" && $tty_rc -eq 1 ]]; then
+  pass "bootstrap treats an unopenable /dev/tty as no terminal"
+else
+  fail "bootstrap TTY probe without a controlling terminal (rc=$tty_rc)"
+fi
+
 if [[ $failures -ne 0 ]]; then
   print -ru2 -- "$failures regression test(s) failed"
   exit 1

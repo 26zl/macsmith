@@ -20,6 +20,11 @@ _env_true() {
   return 1
 }
 
+# /dev/tty exists and looks readable even without a controlling terminal; only opening it tells.
+_tty_usable() {
+  { : </dev/tty; } 2>/dev/null
+}
+
 REPO_URL="${MACSMITH_REPO:-https://github.com/26zl/macsmith.git}"
 REF="${MACSMITH_REF:-main}"
 # Accept only non-option Git ref characters before passing REF to clone or checkout.
@@ -195,11 +200,14 @@ cd "$CLONE_DIR"
 chmod +x install.sh
 # Via `curl ... | zsh` stdin is the pipe, so the Homebrew installer goes
 # non-interactive, needs sudo, and aborts with no TTY to prompt. Give
-# install.sh the real terminal when stdin is not already one.
-if [[ ! -t 0 && -r /dev/tty ]]; then
+# install.sh the real terminal when stdin is not already one, and /dev/null
+# when there is none so nothing reads the rest of this script off the pipe.
+if [[ -t 0 ]]; then
+  ./install.sh
+elif _tty_usable; then
   ./install.sh </dev/tty
 else
-  ./install.sh
+  ./install.sh </dev/null
 fi
 
 # Offer dev-tools
@@ -211,7 +219,7 @@ _should_run_devtools() {
     return 0
   fi
   # Need a TTY for the prompt below
-  if [[ ! -e /dev/tty ]]; then
+  if ! _tty_usable; then
     return 1
   fi
   printf 'Optional: Install development language tools (Python, Node.js, Rust, Go, etc.)?\n'
