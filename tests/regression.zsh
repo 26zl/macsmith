@@ -597,6 +597,12 @@ else
   fail "bootstrap TTY probe without a controlling terminal (rc=$tty_rc)"
 fi
 
+if grep -Eq '\$\(compaudit[^)]*2>&1' "$repo_root/macsmith.sh"; then
+  fail "update feeds compaudit's stderr header to chmod"
+else
+  pass "update passes only the paths compaudit lists to chmod"
+fi
+
 if [[ $failures -ne 0 ]]; then
   print -ru2 -- "$failures regression test(s) failed"
   exit 1
