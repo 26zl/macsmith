@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (e.g., v1.0.0)'
+        description: 'Release tag in the vYYYY.MM.DD-<short-sha> form (upgrade compares the date part)'
         required: true
         type: string
 
@@ -32,6 +32,7 @@ jobs:
   check-workflows:
     name: Check All Workflows Status
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       actions: read
@@ -207,6 +208,7 @@ jobs:
   create-release:
     name: Create Release Package
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: [check-workflows]
     # Grant only the permissions needed to publish and attest the release.
     permissions:
@@ -353,8 +355,8 @@ jobs:
             - `zsh.sh` — Zsh configuration installed as `~/.zshrc`
             - `macsmith.sh` — The maintenance binary (becomes `~/.local/bin/macsmith`)
             - `config/` — Default Starship config and shared package-profile manifest
-            - `scripts/` — Nix maintenance helper
-            - `README.md`, `LICENSE`, `ASSETS.md`
+            - `scripts/` — Nix maintenance helper, the macsmith and Nix uninstallers, and the GitHub setup helper
+            - `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `LICENSE`, `ASSETS.md`
             - `VERSION` — Injected by the release pipeline so `install.sh` knows what it is
             
             ### Checksums

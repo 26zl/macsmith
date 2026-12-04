@@ -3108,7 +3108,8 @@ except Exception:
     # Fix insecure completion directories through zsh's compaudit.
     if autoload -Uz compaudit 2>/dev/null && command -v compaudit >/dev/null 2>&1; then
       local insecure_dirs
-      insecure_dirs=$(compaudit 2>&1 || true)
+      # compaudit prints its "There are insecure ..." header on stderr; keep it away from chmod.
+      insecure_dirs=$(compaudit 2>/dev/null || true)
       if [[ -n "$insecure_dirs" ]]; then
         echo "  Fixing zsh insecure completion directories..."
         if echo "$insecure_dirs" | xargs -I {} chmod g-w,o-w {} 2>/dev/null; then

@@ -30,9 +30,10 @@ to the newest release after verifying the checksum and the provenance.
 
 ## [Unreleased]
 
-Commits on `main` since the latest release, listed by GitHub as a
-[compare view](https://github.com/26zl/macsmith/compare/v2026.10.21-70a4c8e...main).
-They become the next release's generated notes.
+Every push to `main` that passes the three workflows above is released
+automatically, so `main` rarely runs ahead of the
+[latest release](https://github.com/26zl/macsmith/releases/latest); commits
+merged after it become the next release's generated notes.
 
 ## [v2026.10.21-70a4c8e] - 2026-10-21
 
@@ -40,5 +41,5 @@ Latest release when this file was added. Notes and assets:
 <https://github.com/26zl/macsmith/releases/tag/v2026.10.21-70a4c8e>. The 62
 earlier releases are listed on the Releases page.
 
-[Unreleased]: https://github.com/26zl/macsmith/compare/v2026.10.21-70a4c8e...main
+[Unreleased]: https://github.com/26zl/macsmith/releases/latest
 [v2026.10.21-70a4c8e]: https://github.com/26zl/macsmith/releases/tag/v2026.10.21-70a4c8e
