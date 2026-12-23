@@ -210,9 +210,37 @@ safe_rm "$LOCAL_BIN/setup-github" || ERRORS=$((ERRORS + 1))
 log_section "2. Removing $DATA_DIR"
 safe_rm "$DATA_DIR" || ERRORS=$((ERRORS + 1))
 
+# Follow a symlinked .zprofile (bash 3.2 has no realpath) so edits land in the
+# real file and the link survives.
+ZPROFILE_REAL="$ZPROFILE"
+ZPROFILE_BLOCKED=0
+if [[ -L "$ZPROFILE" ]]; then
+  _link_hops=0
+  while [[ -L "$ZPROFILE_REAL" && $_link_hops -lt 40 ]]; do
+    _link_hops=$((_link_hops + 1))
+    _link_to="$(readlink "$ZPROFILE_REAL")"
+    case "$_link_to" in
+      /*) ZPROFILE_REAL="$_link_to" ;;
+      *) ZPROFILE_REAL="$(dirname "$ZPROFILE_REAL")/$_link_to" ;;
+    esac
+  done
+  if [[ -L "$ZPROFILE_REAL" || ! -f "$ZPROFILE_REAL" ]]; then
+    log_err "$ZPROFILE is a symlink to $ZPROFILE_REAL, which is not an existing file; leaving it unchanged"
+    ZPROFILE_BLOCKED=1
+  elif [[ ! -w "$ZPROFILE_REAL" || ! -w "$(dirname "$ZPROFILE_REAL")" ]]; then
+    log_err "$ZPROFILE points to $ZPROFILE_REAL, which cannot be written; leaving it unchanged"
+    ZPROFILE_BLOCKED=1
+  fi
+  if [[ $ZPROFILE_BLOCKED -eq 1 ]]; then
+    ERRORS=$((ERRORS + 1))
+  fi
+fi
+
 # 3. .zprofile managed block
 log_section "3. Cleaning $ZPROFILE"
-if [[ -f "$ZPROFILE" ]]; then
+if [[ $ZPROFILE_BLOCKED -eq 1 ]]; then
+  log_info "skipped: $ZPROFILE"
+elif [[ -f "$ZPROFILE" ]]; then
   # Remove only complete managed blocks and warn before handling legacy blocks.
   _start='^# =+ FINAL PATH CLEANUP \(FOR \.ZPROFILE\) =+$'
   _end='^# End macsmith managed block$'
@@ -238,7 +266,7 @@ if [[ -f "$ZPROFILE" ]]; then
       else
         _old_umask="$(umask)"
         umask 077
-        local_tmp="$(mktemp "${ZPROFILE}.macsmith.XXXXXX")"
+        local_tmp="$(mktemp "${ZPROFILE_REAL}.macsmith.XXXXXX")"
         umask "$_old_umask"
         _orig_perms="$(stat -f '%Lp' "$ZPROFILE" 2>/dev/null || echo "")"
         # Match the full marker lines with anchored regexes so a stray copy of
@@ -252,7 +280,7 @@ if [[ -f "$ZPROFILE" ]]; then
         if [[ -n "$_orig_perms" ]]; then
           chmod "$_orig_perms" "$local_tmp"
         fi
-        if [[ $_awk_rc -eq 0 ]] && mv -f "$local_tmp" "$ZPROFILE"; then
+        if [[ $_awk_rc -eq 0 ]] && mv -f "$local_tmp" "$ZPROFILE_REAL"; then
           log_ok "stripped managed block from $ZPROFILE"
           ZPROFILE_CHANGED=1
         else
@@ -292,7 +320,7 @@ if [[ -f "$ZPROFILE" ]]; then
         else
           _old_umask="$(umask)"
           umask 077
-          local_tmp="$(mktemp "${ZPROFILE}.macsmith.XXXXXX")"
+          local_tmp="$(mktemp "${ZPROFILE_REAL}.macsmith.XXXXXX")"
           umask "$_old_umask"
           _orig_perms="$(stat -f '%Lp' "$ZPROFILE" 2>/dev/null || echo "")"
           _awk_rc=0
@@ -303,7 +331,7 @@ if [[ -f "$ZPROFILE" ]]; then
           if [[ -n "$_orig_perms" ]]; then
             chmod "$_orig_perms" "$local_tmp"
           fi
-          if [[ $_awk_rc -eq 0 ]] && mv -f "$local_tmp" "$ZPROFILE"; then
+          if [[ $_awk_rc -eq 0 ]] && mv -f "$local_tmp" "$ZPROFILE_REAL"; then
             log_ok "stripped legacy managed block from $ZPROFILE"
             ZPROFILE_CHANGED=1
           else
@@ -338,7 +366,7 @@ if [[ -f "$ZPROFILE" ]]; then
       if [[ $ZPROFILE_BACKUP_CREATED -eq 1 ]]; then
         _old_umask="$(umask)"
         umask 077
-        _go_tmp="$(mktemp "${ZPROFILE}.macsmith.XXXXXX")"
+        _go_tmp="$(mktemp "${ZPROFILE_REAL}.macsmith.XXXXXX")"
         umask "$_old_umask"
         _go_perms="$(stat -f '%Lp' "$ZPROFILE" 2>/dev/null || echo "")"
         _awk_rc=0
@@ -350,7 +378,7 @@ if [[ -f "$ZPROFILE" ]]; then
           { in_go=0; print }
         ' "${ZPROFILE:?}" > "$_go_tmp" || _awk_rc=$?
         [[ -n "$_go_perms" ]] && chmod "$_go_perms" "$_go_tmp"
-        if [[ $_awk_rc -eq 0 ]] && mv -f "$_go_tmp" "$ZPROFILE"; then
+        if [[ $_awk_rc -eq 0 ]] && mv -f "$_go_tmp" "$ZPROFILE_REAL"; then
           log_ok "removed Go configuration block from $ZPROFILE"
           ZPROFILE_CHANGED=1
         else

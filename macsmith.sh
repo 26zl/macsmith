@@ -567,6 +567,8 @@ _remove_go_permanent() {
   local marker="# Managed by macsmith - Go configuration"
   [[ -f "$zprofile" ]] || return 0
   grep -q "$marker" "$zprofile" 2>/dev/null || return 0
+  local real_zprofile
+  real_zprofile="$(_resolve_dotfile "$zprofile")" || return 1
 
   local backup="${zprofile}.backup-$(date +%Y%m%d%H%M%S)"
   if ! cp -p "$zprofile" "$backup"; then
@@ -577,7 +579,7 @@ _remove_go_permanent() {
   local temp_file old_umask mode
   old_umask="$(umask)"
   umask 077
-  if ! temp_file="$(mktemp "${zprofile}.macsmith.XXXXXX")"; then
+  if ! temp_file="$(mktemp "${real_zprofile}.macsmith.XXXXXX")"; then
     umask "$old_umask"
     return 1
   fi
@@ -606,7 +608,7 @@ _remove_go_permanent() {
     rm -f "$temp_file"
     return 1
   fi
-  if ! mv -f "$temp_file" "$zprofile"; then
+  if ! mv -f "$temp_file" "$real_zprofile"; then
     rm -f "$temp_file"
     return 1
   fi
@@ -4153,8 +4155,30 @@ _rotate_backups() {
   return 0
 }
 
+# Print the file a dotfile really lives in, so a symlinked dotfile stays a
+# symlink and the content is written to its target. Fails, changing nothing,
+# when the link is dangling or the target cannot be replaced.
+_resolve_dotfile() {
+  local p="$1" r
+  if [[ ! -L "$p" ]]; then
+    print -r -- "$p"
+    return 0
+  fi
+  r="${p:A}"
+  if [[ ! -f "$r" ]]; then
+    echo "ERROR: $p is a symlink to $r, which is not an existing file; leaving it unchanged" >&2
+    return 1
+  fi
+  if [[ ! -w "$r" || ! -w "${r:h}" ]]; then
+    echo "ERROR: $p points to $r, which cannot be written; leaving it unchanged" >&2
+    return 1
+  fi
+  print -r -- "$r"
+}
+
 _atomic_write_preserving_mode() {
-  local target="$1"
+  local target
+  target="$(_resolve_dotfile "$1")" || return 1
   local dir="${target:h}" tmp="" old_umask mode=""
   [[ -d "$dir" ]] || mkdir -p "$dir" || return 1
   [[ -e "$target" ]] && mode="$(stat -f '%Lp' "$target" 2>/dev/null || true)"

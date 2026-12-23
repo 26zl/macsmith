@@ -102,6 +102,7 @@ chmod 600 "$mode_target"
 (
   typeset -ga _UPGRADE_TMP_FILES=()
   eval "$atomic_source"
+  eval "$(extract_function "$repo_root/macsmith.sh" _resolve_dotfile)"
   print -r -- new | _atomic_write_preserving_mode "$mode_target"
 )
 mode="$(stat -f '%Lp' "$mode_target" 2>/dev/null || print unknown)"
@@ -634,6 +635,7 @@ latin_zprofile >"$refresh_home/.zprofile"
   typeset -ga _UPGRADE_TMP_FILES=()
   eval "$(extract_function "$repo_root/macsmith.sh" _atomic_write_preserving_mode)"
   eval "$(extract_function "$repo_root/macsmith.sh" _rotate_backups)"
+  eval "$(extract_function "$repo_root/macsmith.sh" _resolve_dotfile)"
   eval "$(extract_function "$repo_root/macsmith.sh" _refresh_zprofile_block)"
   _refresh_zprofile_block "$repo_root/install.sh" >/dev/null 2>&1
 )
@@ -696,6 +698,139 @@ for installer in install.sh dev-tools.sh; do
     fail "$installer argument handling (help=$help_rc bogus=$bogus_rc)"
   fi
 done
+
+# Symlinked dotfiles: the link survives and the content lands in the target.
+link_check() {
+  local label="$1" home="$2" rc="$3" want_rc="$4"
+  if [[ -L "$home/.zshrc" && "$rc" == "$want_rc" ]]; then return 0; fi
+  fail "$label (rc=$rc want=$want_rc)"
+  return 1
+}
+for writer in install.sh:_atomic_write_dotfile macsmith.sh:_atomic_write_preserving_mode; do
+  wfile="${writer%%:*}" wfn="${writer##*:}"
+  sym_home="$tmp_root/sym-$wfile"
+  mkdir -p "$sym_home/dotfiles"
+  print -r -- old >"$sym_home/dotfiles/zshrc"
+  chmod 640 "$sym_home/dotfiles/zshrc"
+  ln -s "$sym_home/dotfiles/zshrc" "$sym_home/.zshrc"
+  run_writer() {
+    (
+      typeset -ga TMP_FILES=() _UPGRADE_TMP_FILES=()
+      RED="" NC=""
+      eval "$(extract_function "$repo_root/$wfile" _resolve_dotfile)"
+      [[ "$wfile" == install.sh ]] && eval "$(extract_function "$repo_root/install.sh" _atomic_write)"
+      [[ "$wfile" == macsmith.sh ]] || true
+      eval "$(extract_function "$repo_root/$wfile" "$wfn")"
+      print -r -- "$1" | "$wfn" "$HOME/.zshrc"
+    ) 2>/dev/null
+  }
+  HOME="$sym_home" run_writer new; rc=$?
+  if link_check "$wfile keeps a symlinked zshrc a link" "$sym_home" "$rc" 0 \
+    && [[ "$(<"$sym_home/dotfiles/zshrc")" == new ]] \
+    && [[ "$(stat -f '%Lp' "$sym_home/dotfiles/zshrc")" == 640 ]]; then
+    pass "$wfile writes through a symlinked dotfile and keeps the link"
+  else
+    fail "$wfile symlink write (content=$(<"$sym_home/dotfiles/zshrc"))"
+  fi
+
+  chmod 444 "$sym_home/dotfiles/zshrc"
+  HOME="$sym_home" run_writer changed; rc=$?
+  if link_check "$wfile read-only target" "$sym_home" "$rc" 1 \
+    && [[ "$(<"$sym_home/dotfiles/zshrc")" == new ]]; then
+    pass "$wfile refuses a read-only symlink target and changes nothing"
+  else
+    fail "$wfile read-only symlink target"
+  fi
+  chmod 644 "$sym_home/dotfiles/zshrc"
+
+  rm -f "$sym_home/.zshrc"
+  ln -s "$sym_home/dotfiles/missing" "$sym_home/.zshrc"
+  HOME="$sym_home" run_writer changed; rc=$?
+  if link_check "$wfile dangling symlink" "$sym_home" "$rc" 1 \
+    && [[ ! -e "$sym_home/dotfiles/missing" ]] \
+    && [[ -z "$(print -rl -- "$sym_home"/dotfiles/.macsmith*(N) "$sym_home"/dotfiles/*macsmith.*(N))" ]]; then
+    pass "$wfile refuses a dangling dotfile symlink and creates nothing"
+  else
+    fail "$wfile dangling symlink"
+  fi
+done
+
+uninst_link="$tmp_root/uninstall-link"
+mkdir -p "$uninst_link/dotfiles"
+cat >"$uninst_link/dotfiles/zprofile" <<'ZPROFILE'
+export KEEP_ME=1
+# ==================== FINAL PATH CLEANUP (FOR .ZPROFILE) ====================
+export PATH="$HOME/.local/bin:$PATH"
+# End macsmith managed block
+ZPROFILE
+ln -s "$uninst_link/dotfiles/zprofile" "$uninst_link/.zprofile"
+HOME="$uninst_link" NO_COLOR=1 bash "$repo_root/scripts/uninstall-macsmith.sh" --yes >/dev/null 2>&1
+if [[ -L "$uninst_link/.zprofile" ]] \
+  && grep -q '^export KEEP_ME=1$' "$uninst_link/dotfiles/zprofile" \
+  && ! grep -q 'FINAL PATH CLEANUP' "$uninst_link/dotfiles/zprofile"; then
+  pass "uninstall strips a symlinked zprofile in place and keeps the link"
+else
+  fail "uninstall replaced or skipped a symlinked zprofile"
+fi
+
+uninst_dangling="$tmp_root/uninstall-dangling"
+mkdir -p "$uninst_dangling"
+ln -s "$uninst_dangling/missing" "$uninst_dangling/.zprofile"
+HOME="$uninst_dangling" NO_COLOR=1 bash "$repo_root/scripts/uninstall-macsmith.sh" --yes >/dev/null 2>&1
+dangling_rc=$?
+if [[ -L "$uninst_dangling/.zprofile" && ! -e "$uninst_dangling/missing" && $dangling_rc -ne 0 ]]; then
+  pass "uninstall reports a dangling zprofile symlink and changes nothing"
+else
+  fail "uninstall with a dangling zprofile symlink (rc=$dangling_rc)"
+fi
+
+nix_home="$tmp_root/nix-link"
+mkdir -p "$nix_home/dotfiles"
+printf 'export A=1\n# BEGIN Nix macOS Maintenance Hook\nx\n# END Nix macOS Maintenance Hook\n' >"$nix_home/dotfiles/zshrc"
+ln -s "$nix_home/dotfiles/zshrc" "$nix_home/.zshrc"
+ln -s "$nix_home/dotfiles/gone" "$nix_home/.zprofile"
+nix_funcs="$tmp_root/nix-funcs.sh"
+for fn in _log_info _log_success _log_warning _has_marker _resolve_real_file _remove_marker_block _add_nix_hook; do
+  extract_function "$repo_root/scripts/nix-macos-maintenance.sh" "$fn"
+done >"$nix_funcs"
+HOME="$nix_home" bash -c '
+  set -euo pipefail
+  RED="" GREEN="" YELLOW="" BLUE="" NC=""
+  NIX_MARKER_START="# BEGIN Nix macOS Maintenance Hook"
+  NIX_MARKER_END="# END Nix macOS Maintenance Hook"
+  ZPROFILE="$HOME/.zprofile"
+  . "$1"
+  _remove_marker_block "$HOME/.zshrc"
+  if _add_nix_hook; then exit 9; fi
+' _ "$nix_funcs" >/dev/null 2>&1
+nix_rc=$?
+if [[ $nix_rc -eq 0 && -L "$nix_home/.zshrc" && -L "$nix_home/.zprofile" \
+  && ! -e "$nix_home/dotfiles/gone" ]] \
+  && ! grep -q 'Nix macOS Maintenance Hook' "$nix_home/dotfiles/zshrc" \
+  && grep -q '^export A=1$' "$nix_home/dotfiles/zshrc"; then
+  pass "nix maintenance edits a symlinked zshrc in place and refuses a dangling zprofile"
+else
+  fail "nix maintenance symlink handling (rc=$nix_rc)"
+fi
+
+rot_home="$tmp_root/rotate-home"
+mkdir -p "$rot_home"
+print -r -- 'export ORIGINAL=1' >"$rot_home/.zprofile.backup.20240101_000000-1"
+for n in {1..8}; do
+  printf '# ==== FINAL PATH CLEANUP (FOR .ZPROFILE) ====\n' >"$rot_home/.zprofile.backup.2025010${n}_000000-1"
+done
+(
+  export HOME="$rot_home"
+  eval "$(extract_function "$repo_root/install.sh" _rotate_zprofile_backups)"
+  _rotate_zprofile_backups
+)
+rot_left=("$rot_home"/.zprofile.backup.*(N))
+if (( ${#rot_left[@]} == 6 )) && [[ -f "$rot_home/.zprofile.backup.20240101_000000-1" ]] \
+  && [[ -f "$rot_home/.zprofile.backup.20250108_000000-1" ]] && [[ ! -f "$rot_home/.zprofile.backup.20250103_000000-1" ]]; then
+  pass "zprofile backups are rotated and the pre-macsmith original is kept"
+else
+  fail "zprofile backup rotation (${#rot_left[@]} left)"
+fi
 
 if [[ $failures -ne 0 ]]; then
   print -ru2 -- "$failures regression test(s) failed"

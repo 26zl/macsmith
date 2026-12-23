@@ -131,6 +131,33 @@ _atomic_copy() {
   return 0
 }
 
+# Print the file a dotfile really lives in, so a symlinked dotfile stays a
+# symlink and the content is written to its target. Fails, changing nothing,
+# when the link is dangling or the target cannot be replaced.
+_resolve_dotfile() {
+  local p="$1" r
+  if [[ ! -L "$p" ]]; then
+    print -r -- "$p"
+    return 0
+  fi
+  r="${p:A}"
+  if [[ ! -f "$r" ]]; then
+    echo "ERROR: $p is a symlink to $r, which is not an existing file; leaving it unchanged" >&2
+    return 1
+  fi
+  if [[ ! -w "$r" || ! -w "${r:h}" ]]; then
+    echo "ERROR: $p points to $r, which cannot be written; leaving it unchanged" >&2
+    return 1
+  fi
+  print -r -- "$r"
+}
+
+_atomic_write_dotfile() {
+  local real
+  real="$(_resolve_dotfile "$1")" || return 1
+  _atomic_write "$real" "${2:-}"
+}
+
 # Atomic write from stdin: content goes to tempfile, then renamed into place.
 _atomic_write() {
   local dst="$1" mode="${2:-}"
@@ -1120,6 +1147,7 @@ setup_zprofile_path_cleanup() {
   echo "  ${BLUE}INFO:${NC} This ensures Homebrew and other tools are available in all shell sessions"
   
   local zprofile_file="$HOME/.zprofile"
+  _resolve_dotfile "$zprofile_file" >/dev/null || return 1
   local zprofile_start_re='^# =+ FINAL PATH CLEANUP \(FOR \.ZPROFILE\) =+$'
   local zprofile_end_re='^# End macsmith managed block$'
 
@@ -1145,6 +1173,7 @@ setup_zprofile_path_cleanup() {
       return 1
     fi
     echo "  ${BLUE}INFO:${NC} Backed up existing .zprofile to $zprofile_backup"
+    _rotate_zprofile_backups
     if [[ "$zprofile_has_managed" == true ]]; then
       # Strip the existing block, matching the full marker lines with anchored
       # regexes so a stray copy of the marker text elsewhere can't misfire.
@@ -1250,7 +1279,7 @@ fi
 ZPROFILE_EOF
 )"
 
-  if ! printf '%s\n%s\n' "$zprofile_existing" "$zprofile_block" | _atomic_write "$zprofile_file"; then
+  if ! printf '%s\n%s\n' "$zprofile_existing" "$zprofile_block" | _atomic_write_dotfile "$zprofile_file"; then
     echo "${RED}❌ Failed to write ~/.zprofile${NC}"
     return 1
   fi
@@ -1502,6 +1531,26 @@ install_sysadmin_tools() {
   (( sysadmin_failures == 0 ))
 }
 
+# Keep the newest .zprofile backups plus the oldest one without a macsmith block.
+_rotate_zprofile_backups() {
+  local all f oldest_unmanaged="" keep_set
+  all="$(ls -1 "$HOME"/.zprofile.backup.* 2>/dev/null | sort)"
+  [[ -z "$all" ]] && return 0
+  while IFS= read -r f; do
+    [[ -z "$f" ]] && continue
+    if ! grep -q 'FINAL PATH CLEANUP (FOR .ZPROFILE)' "$f" 2>/dev/null; then
+      oldest_unmanaged="$f"
+      break
+    fi
+  done <<<"$all"
+  keep_set="$(printf '%s\n' "$all" | tail -n 5)"
+  while IFS= read -r f; do
+    [[ -z "$f" || "$f" == "$oldest_unmanaged" ]] && continue
+    printf '%s\n' "$keep_set" | grep -qxF -- "$f" && continue
+    rm -f -- "$f" 2>/dev/null || true
+  done <<<"$all"
+}
+
 # Keep recent .zshrc backups plus the oldest non-macsmith backup.
 _rotate_zshrc_backups() {
   local keep_recent=5
@@ -1561,6 +1610,8 @@ install_zsh_config() {
     echo "  REPO_ROOT: ${REPO_ROOT:-not set}"
     exit 1
   fi
+
+  _resolve_dotfile "$HOME/.zshrc" >/dev/null || return 1
 
   if [[ -f "$HOME/.zshrc" ]]; then
     # Extract user customizations added after our managed config
@@ -1672,7 +1723,7 @@ install_zsh_config() {
 # Add your personal shell customizations below this line.
 # This section is preserved when install.sh re-runs."
   fi
-  if ! printf '%s\n' "$zshrc_content" | _atomic_write "$HOME/.zshrc"; then
+  if ! printf '%s\n' "$zshrc_content" | _atomic_write_dotfile "$HOME/.zshrc"; then
     echo "${RED}❌ Failed to write ~/.zshrc${NC}"
     return 1
   fi
