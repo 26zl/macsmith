@@ -608,6 +608,7 @@ mkdir -p "$latin_home"
 latin_zprofile() {
   printf 'export KEEP_TOP=1\n# caf\xe9 \xe6\xf8\xe5\n'
   print -r -- '# ==================== FINAL PATH CLEANUP (FOR .ZPROFILE) ===================='
+  # shellcheck disable=SC2016
   print -r -- 'export PATH="$HOME/.local/bin:$PATH"'
   print -r -- '# End macsmith managed block'
   print -r -- 'export KEEP_BOTTOM=1'
@@ -666,9 +667,12 @@ echo "Ignored package \`$2\` as it is already installed"
 CARGO
 chmod +x "$cargo_bin/cargo"
 (
-  export CARGO_CALLS="$tmp_root/cargo-calls" PATH="$cargo_bin:$PATH"
+  export CARGO_CALLS="$tmp_root/cargo-calls"
+  # shellcheck disable=SC2329  # called by the extracted function after eval
+  cargo() { "$cargo_bin/cargo" "$@"; }
   : >"$CARGO_CALLS"
   GREEN="" NC="" BLUE="" RED=""
+  # shellcheck disable=SC2329  # called by the extracted function after eval
   _timeout() { shift; "$@"; }
   eval "$(extract_function "$repo_root/macsmith.sh" _cargo_update_packages)"
   _cargo_update_packages >/dev/null 2>&1
