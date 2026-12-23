@@ -602,7 +602,7 @@ _remove_go_permanent() {
       # Hit end of Go block, stop skipping
       in_go_block=false
     fi
-    echo "$line"
+    print -r -- "$line"
   done < "$zprofile" > "$temp_file"
   if [[ -n "$mode" ]] && ! chmod "$mode" "$temp_file"; then
     rm -f "$temp_file"
@@ -1356,8 +1356,8 @@ _update_impl() {
       return $?
       ;;
     macports)
-      if ! command -v port >/dev/null 2>&1; then
-        echo "${RED}[MacPorts]${NC} not installed"; return 1
+      if [[ ! -x /opt/local/bin/port ]]; then
+        echo "${RED}[MacPorts]${NC} not installed (expected /opt/local/bin/port)"; return 1
       fi
       # Mirror the full-update path: MacPorts needs sudo, so skip in CI/non-
       # interactive mode instead of prompting (or failing on a missing tty).
@@ -1366,7 +1366,7 @@ _update_impl() {
         return 0
       fi
       echo "${GREEN}[MacPorts]${NC} selfupdate + upgrade outdated (sudo required)"
-      sudo port selfupdate && sudo port upgrade outdated
+      sudo /opt/local/bin/port selfupdate && sudo /opt/local/bin/port upgrade outdated
       return $?
       ;;
     node|nvm|npm)
@@ -1473,7 +1473,7 @@ _update_impl() {
         echo "${RED}[Nix]${NC} package upgrade failed" >&2
         nix_rc=1
       fi
-      if ! nix-collect-garbage 2>/dev/null && ! sudo -n nix-collect-garbage 2>/dev/null; then
+      if ! nix-collect-garbage 2>/dev/null && ! sudo -n /nix/var/nix/profiles/default/bin/nix-collect-garbage 2>/dev/null; then
         echo "${RED}[Nix]${NC} garbage collection failed" >&2
         nix_rc=1
       fi
@@ -1785,7 +1785,7 @@ EOF
     echo "  ${BLUE}INFO:${NC} To install MacPorts, run: 'sys-install'"
   fi
   
-  if command -v port >/dev/null 2>&1; then
+  if [[ -x /opt/local/bin/port ]]; then
     # Skip MacPorts in CI/CD environments (requires sudo)
     if _is_enabled "${CI:-}" || _is_enabled "${NONINTERACTIVE:-}"; then
       echo "${GREEN}[MacPorts]${NC} Skipped in CI/non-interactive mode (requires sudo)"
@@ -1796,7 +1796,7 @@ EOF
     
     local port_output=""
     local port_exit_code=0
-    port_output="$(sudo port -v selfupdate 2>&1)" || port_exit_code=$?
+    port_output="$(sudo /opt/local/bin/port -v selfupdate 2>&1)" || port_exit_code=$?
 
     if [[ $port_exit_code -eq 0 ]]; then
       # "Adding port" or "parsed: 2+" = real update; "parsed: 0/1" = re-parse only.
@@ -1819,7 +1819,7 @@ EOF
 
     local port_upgrade_output=""
     local port_upgrade_exit_code=0
-    port_upgrade_output="$(sudo port -N upgrade outdated 2>&1)" || port_upgrade_exit_code=$?
+    port_upgrade_output="$(sudo /opt/local/bin/port -N upgrade outdated 2>&1)" || port_upgrade_exit_code=$?
 
     if [[ $port_upgrade_exit_code -eq 0 ]]; then
       # Check if output indicates packages were actually upgraded
@@ -1836,8 +1836,8 @@ EOF
       echo "  ${RED}WARNING:${NC} Some MacPorts packages failed to upgrade (exit code: $port_upgrade_exit_code)"
     fi
     
-    sudo port reclaim -f --disable-reminders 2>/dev/null || port_errors+=("reclaim")
-    (cd /tmp && sudo port clean --all installed) 2>/dev/null || port_errors+=("clean")
+    sudo /opt/local/bin/port reclaim -f --disable-reminders 2>/dev/null || port_errors+=("reclaim")
+    (cd /tmp && sudo /opt/local/bin/port clean --all installed) 2>/dev/null || port_errors+=("clean")
     
     # Report summary of MacPorts issues
     if [[ ${#port_errors[@]} -gt 0 ]]; then
@@ -3024,7 +3024,7 @@ except Exception:
     if [[ $gc_exit_code -ne 0 ]]; then
       # Retry classic Nix cleanup only with cached sudo credentials.
       gc_exit_code=0
-      gc_output=$(sudo -n nix-collect-garbage 2>&1) || gc_exit_code=$?
+      gc_output=$(sudo -n /nix/var/nix/profiles/default/bin/nix-collect-garbage 2>&1) || gc_exit_code=$?
     fi
     if [[ $gc_exit_code -eq 0 ]]; then
       local freed_space
@@ -3044,7 +3044,7 @@ except Exception:
     # interactive sudo (-n) so it never prompts mid-update.
     if nix store optimise 2>/dev/null; then
       echo "  Nix store optimised successfully"
-    elif sudo -n nix-store --optimise 2>/dev/null; then
+    elif sudo -n /nix/var/nix/profiles/default/bin/nix-store --optimise 2>/dev/null; then
       echo "  Nix store optimised successfully (via sudo)"
     else
       echo "  ${BLUE}INFO:${NC} Nix store optimisation skipped (needs sudo)"
@@ -3059,7 +3059,7 @@ except Exception:
       # Run preview (dry-run) to check target version
       local upgrade_preview
       # Skip the version check when sudo credentials are not cached.
-      upgrade_preview=$(sudo -n -H nix upgrade-nix --dry-run --profile /nix/var/nix/profiles/default 2>&1 || echo "")
+      upgrade_preview=$(sudo -n -H /nix/var/nix/profiles/default/bin/nix upgrade-nix --dry-run --profile /nix/var/nix/profiles/default 2>&1 || echo "")
       
       if [[ -n "$upgrade_preview" ]]; then
         # Parse target version from preview output
@@ -4349,7 +4349,10 @@ _self_upgrade() {
   fi
 
   local tmp_dir=""
-  tmp_dir="$(mktemp -d)"
+  if ! tmp_dir="$(mktemp -d)" || [[ -z "$tmp_dir" || ! -d "$tmp_dir" ]]; then
+    echo "${RED}❌ Could not create a temporary directory (disk full?)${NC}"
+    return 1
+  fi
   # Register upgrade files with script-level cleanup to avoid zsh local traps.
   _UPGRADE_TMP_DIR="$tmp_dir"
 
