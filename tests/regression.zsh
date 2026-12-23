@@ -868,6 +868,7 @@ fi
 
 go_link="$tmp_root/go-link-home"
 mkdir -p "$go_link/dotfiles"
+# shellcheck disable=SC2016
 printf 'export KEEP=1\n# Managed by macsmith - Go configuration\nexport GOROOT=/x\nexport PATH="$GOROOT/bin:$PATH"\n' >"$go_link/dotfiles/zprofile"
 chmod 600 "$go_link/dotfiles/zprofile"
 ln -s "$go_link/dotfiles/zprofile" "$go_link/.zprofile"
