@@ -397,6 +397,66 @@ HOMEBREW_PREFIX="$(_detect_brew_prefix)"
 # Presence = we've installed here before; absence = fresh machine.
 INSTALL_STATE_FILE="$DATA_DIR/.install-state"
 
+# Split a .zshrc into complete top-level statements and sort the alias/export ones into
+# harvestable, secret-shaped (kept only in the backup) and unparseable. Statements inside
+# functions or other blocks are never harvested. Sets _HARVEST_SENSITIVE_COUNT and
+# _HARVEST_UNPARSED_COUNT.
+# shellcheck disable=SC2296  # zsh parameter expansion flags
+_harvest_statements() {
+  local src="$1" out="$2" sens="$3" unparsed="$4"
+  : > "$out"; : > "$sens"; : > "$unparsed"
+  _HARVEST_SENSITIVE_COUNT=0
+  _HARVEST_UNPARSED_COUNT=0
+  local skip_export_re='^[[:space:]]*export[[:space:]]+(ZSH|ZSH_THEME|plugins|PATH|NVM_DIR|PYENV_ROOT|GEM_HOME|GEM_PATH|PIPX_DEFAULT_PYTHON|HOMEBREW_PREFIX)='
+  local skip_alias_re="^[[:space:]]*alias[[:space:]]+(ls|myip|flushdns|reloadzsh|reload|change|mysqlstart|mysqlstop|mysqlstatus|mysqlrestart|mysqlconnect|update|verify|versions|upgrade|sys-install|dev-tools|doctor|uninstall-profile|uninstall-nix|uninstall-macsmith|setup-github|gst|gd|gds|gp|gpl|gf|gb|gco|gcb|gcm|gca|glog)="
+  local sensitive_re='(^|[[:space:]])[A-Za-z0-9_]*(TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|API[_-]?KEY|APIKEY|PRIVATE[_-]?KEY|PRIVATE[_-]?TOKEN|ACCESS[_-]?KEY|SECRET[_-]?KEY|SSH[_-]?KEY|GPG[_-]?KEY|SIGNING[_-]?KEY|ENCRYPTION[_-]?KEY|SESSION[_-]?KEY|BEARER|CREDENTIAL)[A-Za-z0-9_]*='
+  local key_re='(^|[[:space:]])[A-Za-z0-9_]*KEY='
+  local benign_key_re='(^|[[:space:]])(HOTKEY|HOT_KEY|PATH_KEY|MONKEY|DONKEY|TURKEY|JOCKEY|LACKEY|WHISKEY|LOWKEY|LOW_KEY)='
+  local start_re='^[[:space:]]*(alias|export)[[:space:]]'
+  local -a lines
+  lines=("${(@f)$(< "$src")}")
+  local n=${#lines} i=1 j stmt first done_stmt
+  while (( i <= n )); do
+    first="${lines[i]}"
+    if [[ -z "${first//[[:space:]]/}" || "$first" == [[:space:]]#'#'* ]]; then
+      (( i++ )); continue
+    fi
+    stmt="$first"; j=$i; done_stmt=false
+    while (( j - i < 200 )); do
+      if [[ "$stmt" != *\\ ]] && print -r -- "$stmt" | zsh -n 2>/dev/null; then
+        done_stmt=true; break
+      fi
+      (( j >= n )) && break
+      (( j++ ))
+      stmt+=$'\n'"${lines[j]}"
+    done
+    if [[ "$done_stmt" != true ]]; then
+      if [[ "$first" =~ $start_re ]]; then
+        print -r -- "${(F)lines[i,n]}" >> "$unparsed"
+        (( _HARVEST_UNPARSED_COUNT++ ))
+        break
+      fi
+      (( i++ )); continue
+    fi
+    i=$(( j + 1 ))
+    [[ "$first" =~ $start_re ]] || continue
+    [[ "$first" =~ $skip_export_re || "$first" =~ $skip_alias_re ]] && continue
+    if print -r -- "$stmt" | grep -iE "$sensitive_re" >/dev/null 2>&1 \
+      || { print -r -- "$stmt" | grep -iE "$key_re" 2>/dev/null | grep -ivE "$benign_key_re" >/dev/null 2>&1; }; then
+      print -r -- "$stmt" >> "$sens"
+      (( _HARVEST_SENSITIVE_COUNT++ ))
+    else
+      print -r -- "$stmt" >> "$out"
+    fi
+  done
+  if [[ -s "$out" ]] && ! zsh -n "$out" 2>/dev/null; then
+    cat "$out" >> "$unparsed"
+    : > "$out"
+    (( _HARVEST_UNPARSED_COUNT++ ))
+  fi
+  return 0
+}
+
 _is_fresh_install() {
   [[ ! -f "$INSTALL_STATE_FILE" ]]
 }
@@ -1652,35 +1712,10 @@ install_zsh_config() {
       harvest_sensitive="$(mktemp)" 2>/dev/null || harvest_sensitive="$harvest_tmp_dir/zshrc-harvest-sensitive-$$"
       TMP_FILES+=("$harvest_tmp" "$harvest_sensitive")
 
-      # Collect user aliases and exports while excluding managed lines.
-      # shellcheck disable=SC2016
       local harvest_all
-      harvest_all="$(mktemp)" 2>/dev/null || harvest_all="$harvest_tmp_dir/zshrc-harvest-all-$$"
+      harvest_all="$(mktemp)" 2>/dev/null || harvest_all="$harvest_tmp_dir/zshrc-harvest-unparsed-$$"
       TMP_FILES+=("$harvest_all")
-      grep -E '^[[:space:]]*(alias |export )' "$HOME/.zshrc" 2>/dev/null \
-        | grep -vE '^[[:space:]]*export (ZSH|ZSH_THEME|plugins|PATH|NVM_DIR|PYENV_ROOT|GEM_HOME|GEM_PATH|PIPX_DEFAULT_PYTHON|HOMEBREW_PREFIX)=' \
-        | grep -vE "alias (ls|myip|flushdns|reloadzsh|reload|change|mysqlstart|mysqlstop|mysqlstatus|mysqlrestart|mysqlconnect|update|verify|versions|upgrade|sys-install|dev-tools|doctor|uninstall-profile|uninstall-nix|uninstall-macsmith|setup-github|gst|gd|gds|gp|gpl|gf|gb|gco|gcb|gcm|gca|glog)=" \
-        > "$harvest_all" 2>/dev/null || true
-
-      # Separate secret-shaped exports so they remain only in the backup.
-      if [[ -s "$harvest_all" ]]; then
-        # Match secret assignments anywhere on a line with BSD-compatible character classes.
-        local sensitive_re='(^|[[:space:]])[A-Za-z0-9_]*(TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|API[_-]?KEY|APIKEY|PRIVATE[_-]?KEY|PRIVATE[_-]?TOKEN|ACCESS[_-]?KEY|SECRET[_-]?KEY|SSH[_-]?KEY|GPG[_-]?KEY|SIGNING[_-]?KEY|ENCRYPTION[_-]?KEY|SESSION[_-]?KEY|BEARER|CREDENTIAL)[A-Za-z0-9_]*='
-        # Treat KEY-suffixed names as sensitive except for the explicit benign list.
-        local key_re='(^|[[:space:]])[A-Za-z0-9_]*KEY='
-        local benign_key_re='(^|[[:space:]])(HOTKEY|HOT_KEY|PATH_KEY|MONKEY|DONKEY|TURKEY|JOCKEY|LACKEY|WHISKEY|LOWKEY|LOW_KEY)='
-        # Sensitive bucket = explicit patterns ∪ (KEY-suffixed names − benign).
-        {
-          grep -iE "$sensitive_re" "$harvest_all" 2>/dev/null
-          grep -iE "$key_re" "$harvest_all" 2>/dev/null | grep -ivE "$benign_key_re" 2>/dev/null
-        } | sort -u > "$harvest_sensitive" || true
-        # Harvestable = everything not in the sensitive bucket (whole-line match).
-        if [[ -s "$harvest_sensitive" ]]; then
-          grep -vxF -f "$harvest_sensitive" "$harvest_all" > "$harvest_tmp" 2>/dev/null || true
-        else
-          cp "$harvest_all" "$harvest_tmp" 2>/dev/null || true
-        fi
-      fi
+      _harvest_statements "$HOME/.zshrc" "$harvest_tmp" "$harvest_sensitive" "$harvest_all"
 
       if [[ -s "$harvest_tmp" ]]; then
         local zshrc_local="$HOME/.zshrc.local"
@@ -1699,12 +1734,15 @@ install_zsh_config() {
       fi
 
       if [[ -s "$harvest_sensitive" ]]; then
-        local skipped_count
-        skipped_count="$(wc -l < "$harvest_sensitive" | tr -d ' ')"
-        echo "  ${YELLOW}⚠️  $skipped_count secret-shaped export line(s) were NOT harvested${NC}"
+        echo "  ${YELLOW}⚠️  $_HARVEST_SENSITIVE_COUNT secret-shaped statement(s) were NOT harvested${NC}"
         echo "     (names matched TOKEN/SECRET/KEY/PASSWORD/CREDENTIAL/etc.)"
         echo "     They remain only in the backup: $zshrc_backup"
         echo "     Review and manually move them into a password manager or ~/.zshrc.local if needed."
+      fi
+
+      if [[ -s "$harvest_all" ]]; then
+        echo "  ${YELLOW}⚠️  $_HARVEST_UNPARSED_COUNT alias/export statement(s) could not be parsed safely and were NOT harvested${NC}"
+        echo "     They remain only in the backup: $zshrc_backup"
       fi
 
       rm -f "$harvest_tmp" "$harvest_sensitive" "$harvest_all" 2>/dev/null || true
