@@ -151,7 +151,7 @@ _remove_marker_block() {
     local temp_file orig_perms
     temp_file=$(mktemp "${real_file}.XXXXXX")
     # Preserve original file permissions
-    orig_perms=$(stat -f '%Lp' "$file" 2>/dev/null || stat -c '%a' "$file" 2>/dev/null || echo "644")
+    orig_perms=$(stat -f '%Lp' "$real_file" 2>/dev/null || stat -c '%a' "$real_file" 2>/dev/null || echo "644")
 
     # Remove a complete marker block and reject an unmatched start marker.
     if ! awk -v start="$NIX_MARKER_START" -v end="$NIX_MARKER_END" '
@@ -210,7 +210,7 @@ EOF
 
         local temp_file orig_perms
         temp_file=$(mktemp "${real_zprofile}.XXXXXX")
-        orig_perms=$(stat -f '%Lp' "$ZPROFILE" 2>/dev/null || stat -c '%a' "$ZPROFILE" 2>/dev/null || echo "644")
+        orig_perms=$(stat -f '%Lp' "$real_zprofile" 2>/dev/null || stat -c '%a' "$real_zprofile" 2>/dev/null || echo "644")
 
         if [[ -s "$ZPROFILE" ]]; then
             cat "$ZPROFILE" > "$temp_file"

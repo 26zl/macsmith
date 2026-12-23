@@ -268,7 +268,7 @@ elif [[ -f "$ZPROFILE" ]]; then
         umask 077
         local_tmp="$(mktemp "${ZPROFILE_REAL}.macsmith.XXXXXX")"
         umask "$_old_umask"
-        _orig_perms="$(stat -f '%Lp' "$ZPROFILE" 2>/dev/null || echo "")"
+        _orig_perms="$(stat -f '%Lp' "$ZPROFILE_REAL" 2>/dev/null || echo "")"
         # Match the full marker lines with anchored regexes so a stray copy of
         # the marker text elsewhere can't start (or fail to close) the strip.
         _awk_rc=0
@@ -322,7 +322,7 @@ elif [[ -f "$ZPROFILE" ]]; then
           umask 077
           local_tmp="$(mktemp "${ZPROFILE_REAL}.macsmith.XXXXXX")"
           umask "$_old_umask"
-          _orig_perms="$(stat -f '%Lp' "$ZPROFILE" 2>/dev/null || echo "")"
+          _orig_perms="$(stat -f '%Lp' "$ZPROFILE_REAL" 2>/dev/null || echo "")"
           _awk_rc=0
           LC_ALL=C awk '
             index($0, "FINAL PATH CLEANUP (FOR .ZPROFILE)") { exit }
@@ -368,7 +368,7 @@ elif [[ -f "$ZPROFILE" ]]; then
         umask 077
         _go_tmp="$(mktemp "${ZPROFILE_REAL}.macsmith.XXXXXX")"
         umask "$_old_umask"
-        _go_perms="$(stat -f '%Lp' "$ZPROFILE" 2>/dev/null || echo "")"
+        _go_perms="$(stat -f '%Lp' "$ZPROFILE_REAL" 2>/dev/null || echo "")"
         _awk_rc=0
         LC_ALL=C awk '
           /^# Managed by macsmith - Go configuration$/          { in_go=1; next }
