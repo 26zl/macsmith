@@ -434,7 +434,7 @@ cmd_preview_nix_upgrade() {
     echo ""
     
     local upgrade_output
-    upgrade_output=$(sudo -H nix upgrade-nix --dry-run --profile /nix/var/nix/profiles/default 2>&1) || {
+    upgrade_output=$(sudo -H /nix/var/nix/profiles/default/bin/nix upgrade-nix --dry-run --profile /nix/var/nix/profiles/default 2>&1) || {
         _log_error "Failed to run upgrade check"
         echo "$upgrade_output"
         return 1
@@ -529,7 +529,7 @@ cmd_update() {
             _log_info "Run: ./scripts/nix-macos-maintenance.sh preview-nix-upgrade"
         else
             local upgrade_preview target_version
-            upgrade_preview=$(sudo -n nix upgrade-nix --dry-run --profile /nix/var/nix/profiles/default 2>&1 || echo "")
+            upgrade_preview=$(sudo -n /nix/var/nix/profiles/default/bin/nix upgrade-nix --dry-run --profile /nix/var/nix/profiles/default 2>&1 || echo "")
             target_version=$(_parse_nix_upgrade_target "$upgrade_preview")
 
             if [[ -z "$target_version" || "$target_version" == "$current_nix_version" ]]; then
@@ -589,7 +589,7 @@ cmd_cleanup() {
     _log_info "Running nix store optimise..."
     if nix store optimise 2>/dev/null; then
         _log_success "Store optimisation completed"
-    elif sudo nix store optimise 2>/dev/null; then
+    elif sudo /nix/var/nix/profiles/default/bin/nix store optimise 2>/dev/null; then
         _log_success "Store optimisation completed (via sudo)"
     else
         _log_warning "Store optimisation failed"

@@ -832,6 +832,44 @@ else
   fail "zprofile backup rotation (${#rot_left[@]} left)"
 fi
 
+go_home="$tmp_root/go-block-home"
+mkdir -p "$go_home"
+{
+  print -r -- 'alias fmt="printf \"a\\tb\\n\""'
+  print -r -- 'export TERMCAP_X="line1\nline2"'
+  print -r -- '# Managed by macsmith - Go configuration'
+  print -r -- 'export GOROOT="/opt/homebrew/opt/go/libexec"'
+  # shellcheck disable=SC2016
+  print -r -- 'export PATH="$GOROOT/bin:$PATH"'
+  print -r -- 'export KEEP_AFTER=1'
+} >"$go_home/.zprofile"
+cp "$go_home/.zprofile" "$tmp_root/go-zprofile.orig"
+(
+  export HOME="$go_home"
+  RED="" NC=""
+  eval "$(extract_function "$repo_root/macsmith.sh" _resolve_dotfile)"
+  eval "$(extract_function "$repo_root/macsmith.sh" _rotate_backups)"
+  eval "$(extract_function "$repo_root/macsmith.sh" _remove_go_permanent)"
+  _remove_go_permanent >/dev/null 2>&1
+)
+if grep -qxF 'alias fmt="printf \"a\\tb\\n\""' "$go_home/.zprofile" \
+  && grep -qxF 'export TERMCAP_X="line1\nline2"' "$go_home/.zprofile" \
+  && grep -qxF 'export KEEP_AFTER=1' "$go_home/.zprofile" \
+  && ! grep -q 'GOROOT' "$go_home/.zprofile" \
+  && [[ "$(wc -l <"$go_home/.zprofile" | tr -d ' ')" == 3 ]]; then
+  pass "removing the legacy Go block keeps backslash sequences in other zprofile lines"
+else
+  fail "legacy Go block removal rewrote other zprofile lines"
+fi
+
+if grep -nE 'sudo( -n)?( -H)? (port|nix|nix-collect-garbage|nix-store)\b' \
+  "$repo_root/macsmith.sh" "$repo_root/scripts/nix-macos-maintenance.sh" \
+  | grep -vE '^[^:]+:[0-9]+:[[:space:]]*(#|echo)|echo |_log_|macports +sudo' | grep -q .; then
+  fail "a root command is resolved through the user's PATH (sudo port/nix without an absolute path)"
+else
+  pass "sudo runs MacPorts and Nix by absolute path"
+fi
+
 if [[ $failures -ne 0 ]]; then
   print -ru2 -- "$failures regression test(s) failed"
   exit 1

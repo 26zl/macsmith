@@ -729,10 +729,13 @@ install_macports() {
         echo "  Checking Xcode license agreement..."
         if ! sudo xcodebuild -license check >/dev/null 2>&1; then
           echo "  ${YELLOW}⚠️  Xcode license agreement required${NC}"
-          echo "  ${BLUE}INFO:${NC} You may be prompted to accept the license"
-          sudo xcodebuild -license accept 2>/dev/null || {
-            echo "  ${YELLOW}⚠️  License acceptance may require manual confirmation${NC}"
-          }
+          if _ask_user "  Accept the Xcode license agreement now (sudo xcodebuild -license accept)?" "N"; then
+            sudo xcodebuild -license accept 2>/dev/null || {
+              echo "  ${YELLOW}⚠️  License acceptance may require manual confirmation${NC}"
+            }
+          else
+            echo "  ${BLUE}INFO:${NC} Not accepted; read and accept it yourself with: sudo xcodebuild -license"
+          fi
         fi
       fi
       
@@ -742,7 +745,8 @@ install_macports() {
 
       local macports_tarball="MacPorts-${macports_version}.tar.bz2"
       local macports_url="https://distfiles.macports.org/MacPorts/${macports_tarball}"
-      local temp_dir=$(mktemp -d)
+      local temp_dir=""
+      temp_dir="$(mktemp -d)" || { echo "  ${RED}❌ Could not create a temporary directory${NC}"; return 1; }
       local original_dir="$(pwd)"  # Save original directory safely
       
       echo "  Installing MacPorts ${macports_version} from source..."
