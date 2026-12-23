@@ -584,7 +584,7 @@ _remove_go_permanent() {
     return 1
   fi
   umask "$old_umask"
-  mode="$(stat -f '%Lp' "$zprofile" 2>/dev/null || true)"
+  mode="$(stat -f '%Lp' "$real_zprofile" 2>/dev/null || true)"
   local in_go_block=false
   while IFS= read -r line || [[ -n "$line" ]]; do
     if [[ "$line" == *"$marker"* ]]; then
@@ -948,6 +948,50 @@ _nvm_prune_superseded() {
 _chruby_remove_ruby() {
   [[ "${1:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
   rm -rf "$HOME/.rubies/ruby-$1"
+}
+
+# MACSMITH_CLEAN_PYENV=1: remove every plain interpreter except the target and
+# MACSMITH_PYENV_KEEP. Virtualenvs are user data and stay.
+_pyenv_remove_all_but() {
+  local target="$1" keep_list_raw="${MACSMITH_PYENV_KEEP:-}" ver="" keep_ver="" keep_entry="" ver_dir=""
+  local -a versions_to_keep=("$target" "system")
+  keep_list_raw="${keep_list_raw//,/ }"
+  for keep_entry in ${=keep_list_raw}; do
+    versions_to_keep+=("$keep_entry")
+  done
+  echo "${GREEN}[pyenv]${NC} Removing old versions (keeping $target and any in MACSMITH_PYENV_KEEP)..."
+  while IFS= read -r ver; do
+    [[ -z "$ver" ]] && continue
+    (( ${versions_to_keep[(Ie)$ver]} )) && continue
+    ver_dir="${PYENV_ROOT:-$HOME/.pyenv}/versions/$ver"
+    if [[ "$ver" == */* || -L "$ver_dir" || -f "$ver_dir/pyvenv.cfg" ]]; then
+      echo "  keeping virtualenv $ver"
+      continue
+    fi
+    echo "  removing $ver"
+    pyenv uninstall -f "$ver" </dev/null || echo "  ${RED}WARNING:${NC} Failed to remove $ver"
+  done <<< "$(pyenv versions --bare 2>/dev/null)"
+  pyenv rehash 2>/dev/null || true
+}
+
+# MACSMITH_CLEAN_CHRUBY=1: remove every ruby-* directory except the target and
+# MACSMITH_CHRUBY_KEEP.
+_chruby_remove_all_but() {
+  setopt local_options null_glob
+  local target="$1" keep_list_raw="${MACSMITH_CHRUBY_KEEP:-}" dir="" keep_entry=""
+  local -a keep_versions=("$target")
+  keep_list_raw="${keep_list_raw//,/ }"
+  for keep_entry in ${=keep_list_raw}; do
+    [[ "$keep_entry" == ruby-* ]] || keep_entry="ruby-$keep_entry"
+    keep_versions+=("$keep_entry")
+  done
+  echo "${GREEN}[chruby]${NC} Removing old rubies (keeping $target and any in MACSMITH_CHRUBY_KEEP)..."
+  for dir in "$HOME/.rubies"/ruby-*; do
+    [[ -d "$dir" ]] || continue
+    (( ${keep_versions[(Ie)${dir##*/}]} )) && continue
+    echo "  removing ${dir##*/}"
+    rm -rf "$dir" || echo "  ${RED}WARNING:${NC} Failed to remove ${dir##*/}"
+  done
 }
 
 _chruby_prune_superseded() {
@@ -2200,30 +2244,7 @@ except Exception:
         echo "  ${BLUE}INFO:${NC} MACSMITH_CLEAN_PYENV=${MACSMITH_CLEAN_PYENV} keeps them; unset it to prune superseded patch releases"
       fi
     elif _is_enabled "${MACSMITH_CLEAN_PYENV:-}"; then
-      local keep_list_raw="${MACSMITH_PYENV_KEEP:-}"
-      keep_list_raw="${keep_list_raw//,/ }"
-      local versions_to_keep=("$pyenv_target" "system")
-
-      if [[ -n "$keep_list_raw" ]]; then
-        local keep_entry=""
-        for keep_entry in ${=keep_list_raw}; do
-          versions_to_keep+=("$keep_entry")
-        done
-      fi
-
-      echo "${GREEN}[pyenv]${NC} Removing old versions (keeping $pyenv_target and any in MACSMITH_PYENV_KEEP)..."
-      pyenv versions --bare 2>/dev/null | while read -r ver; do
-        [[ -z "$ver" ]] && continue
-        local should_keep=false
-        local keep_ver=""
-        for keep_ver in "${versions_to_keep[@]}"; do
-          [[ "$ver" == "$keep_ver" ]] && should_keep=true && break
-        done
-        [[ "$should_keep" == true ]] && continue
-        echo "  removing $ver"
-        pyenv uninstall -f "$ver" || echo "  ${RED}WARNING:${NC} Failed to remove $ver"
-      done
-      pyenv rehash 2>/dev/null || true
+      _pyenv_remove_all_but "$pyenv_target"
     else
       _pyenv_prune_superseded "$pyenv_target" "$pyenv_previous"
     fi
@@ -2491,34 +2512,7 @@ except Exception:
       if _is_disabled "${MACSMITH_CLEAN_CHRUBY:-}"; then
         echo "${GREEN}[chruby]${NC} Superseded-version cleanup is off (MACSMITH_CLEAN_CHRUBY=${MACSMITH_CLEAN_CHRUBY})"
       elif _is_enabled "${MACSMITH_CLEAN_CHRUBY:-}"; then
-        local keep_list_raw="${MACSMITH_CHRUBY_KEEP:-}"
-        keep_list_raw="${keep_list_raw//,/ }"
-        local keep_versions=("$chruby_target")
-
-        if [[ -n "$keep_list_raw" ]]; then
-          local keep_entry=""
-          for keep_entry in ${=keep_list_raw}; do
-            [[ "$keep_entry" == ruby-* ]] || keep_entry="ruby-$keep_entry"
-            keep_versions+=("$keep_entry")
-          done
-        fi
-
-        echo "${GREEN}[chruby]${NC} Removing old rubies (keeping $chruby_target and any in MACSMITH_CHRUBY_KEEP)..."
-        for dir in "$rubies_root"/ruby-*; do
-          [[ -d "$dir" ]] || continue
-          local ruby_version="${dir##*/}"
-          local should_keep=false
-          local keep_ver=""
-          for keep_ver in "${keep_versions[@]}"; do
-            if [[ "$ruby_version" == "$keep_ver" ]]; then
-              should_keep=true
-              break
-            fi
-          done
-          [[ "$should_keep" == true ]] && continue
-          echo "  removing $ruby_version"
-          rm -rf "$dir" || echo "  ${RED}WARNING:${NC} Failed to remove $ruby_version"
-        done
+        _chruby_remove_all_but "$chruby_target"
       else
         _chruby_prune_superseded "$chruby_target"
       fi

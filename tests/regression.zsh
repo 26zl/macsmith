@@ -763,10 +763,12 @@ export KEEP_ME=1
 export PATH="$HOME/.local/bin:$PATH"
 # End macsmith managed block
 ZPROFILE
+chmod 600 "$uninst_link/dotfiles/zprofile"
 ln -s "$uninst_link/dotfiles/zprofile" "$uninst_link/.zprofile"
 HOME="$uninst_link" NO_COLOR=1 bash "$repo_root/scripts/uninstall-macsmith.sh" --yes >/dev/null 2>&1
 if [[ -L "$uninst_link/.zprofile" ]] \
   && grep -q '^export KEEP_ME=1$' "$uninst_link/dotfiles/zprofile" \
+  && [[ "$(stat -f '%Lp' "$uninst_link/dotfiles/zprofile")" == 600 ]] \
   && ! grep -q 'FINAL PATH CLEANUP' "$uninst_link/dotfiles/zprofile"; then
   pass "uninstall strips a symlinked zprofile in place and keeps the link"
 else
@@ -787,6 +789,7 @@ fi
 nix_home="$tmp_root/nix-link"
 mkdir -p "$nix_home/dotfiles"
 printf 'export A=1\n# BEGIN Nix macOS Maintenance Hook\nx\n# END Nix macOS Maintenance Hook\n' >"$nix_home/dotfiles/zshrc"
+chmod 600 "$nix_home/dotfiles/zshrc"
 ln -s "$nix_home/dotfiles/zshrc" "$nix_home/.zshrc"
 ln -s "$nix_home/dotfiles/gone" "$nix_home/.zprofile"
 nix_funcs="$tmp_root/nix-funcs.sh"
@@ -806,6 +809,7 @@ HOME="$nix_home" bash -c '
 nix_rc=$?
 if [[ $nix_rc -eq 0 && -L "$nix_home/.zshrc" && -L "$nix_home/.zprofile" \
   && ! -e "$nix_home/dotfiles/gone" ]] \
+  && [[ "$(stat -f '%Lp' "$nix_home/dotfiles/zshrc")" == 600 ]] \
   && ! grep -q 'Nix macOS Maintenance Hook' "$nix_home/dotfiles/zshrc" \
   && grep -q '^export A=1$' "$nix_home/dotfiles/zshrc"; then
   pass "nix maintenance edits a symlinked zshrc in place and refuses a dangling zprofile"
@@ -862,12 +866,136 @@ else
   fail "legacy Go block removal rewrote other zprofile lines"
 fi
 
+go_link="$tmp_root/go-link-home"
+mkdir -p "$go_link/dotfiles"
+printf 'export KEEP=1\n# Managed by macsmith - Go configuration\nexport GOROOT=/x\nexport PATH="$GOROOT/bin:$PATH"\n' >"$go_link/dotfiles/zprofile"
+chmod 600 "$go_link/dotfiles/zprofile"
+ln -s "$go_link/dotfiles/zprofile" "$go_link/.zprofile"
+(
+  export HOME="$go_link"
+  GREEN="" BLUE="" YELLOW="" RED="" NC=""
+  eval "$(extract_function "$repo_root/macsmith.sh" _resolve_dotfile)"
+  eval "$(extract_function "$repo_root/macsmith.sh" _rotate_backups)"
+  eval "$(extract_function "$repo_root/macsmith.sh" _remove_go_permanent)"
+  _remove_go_permanent >/dev/null 2>&1
+)
+if [[ -L "$go_link/.zprofile" && "$(stat -f '%Lp' "$go_link/dotfiles/zprofile")" == 600 ]] \
+  && ! grep -q GOROOT "$go_link/dotfiles/zprofile" && grep -qx 'export KEEP=1' "$go_link/dotfiles/zprofile"; then
+  pass "removing the Go block through a symlinked zprofile keeps the link and the file mode"
+else
+  fail "Go block removal changed a symlinked zprofile's link or mode"
+fi
+
 if grep -nE 'sudo( -n)?( -H)? (port|nix|nix-collect-garbage|nix-store)\b' \
   "$repo_root/macsmith.sh" "$repo_root/scripts/nix-macos-maintenance.sh" \
   | grep -vE '^[^:]+:[0-9]+:[[:space:]]*(#|echo)|echo |_log_|macports +sudo' | grep -q .; then
   fail "a root command is resolved through the user's PATH (sudo port/nix without an absolute path)"
 else
   pass "sudo runs MacPorts and Nix by absolute path"
+fi
+
+harvest_dir="$(mktemp -d)"
+cat >"$harvest_dir/zshrc" <<'RC'
+alias ll='ls -l'
+alias gl="git log \
+  --oneline \
+  --graph"
+export MULTI="line one
+line two"
+export API_TOKEN=abc
+export SECRET_MULTI="a
+b"
+greet() {
+  export INSIDE=1
+  alias inner=ls
+}
+export LAST=1
+RC
+(
+  eval "$(sed -n '/^_harvest_statements() {/,/^}/p' "$repo_root/install.sh")"
+  _harvest_statements "$harvest_dir/zshrc" "$harvest_dir/out" "$harvest_dir/sens" "$harvest_dir/unparsed"
+  print -r -- "$_HARVEST_SENSITIVE_COUNT" >"$harvest_dir/sens_count"
+)
+# shellcheck disable=SC1003
+if grep -qxF 'alias gl="git log \' "$harvest_dir/out" \
+  && grep -qxF '  --graph"' "$harvest_dir/out" \
+  && grep -qxF 'export MULTI="line one' "$harvest_dir/out" \
+  && grep -qxF 'line two"' "$harvest_dir/out" \
+  && grep -qxF 'export LAST=1' "$harvest_dir/out" \
+  && zsh -n "$harvest_dir/out"; then
+  pass "harvest keeps continued aliases and multi-line quoted exports whole"
+else
+  fail "harvest split a continued alias or multi-line export"
+fi
+if grep -q 'INSIDE\|inner\|greet' "$harvest_dir/out"; then
+  fail "harvest copied part of a function into zshrc.local"
+else
+  pass "harvest leaves functions and their bodies out"
+fi
+if grep -q 'API_TOKEN\|SECRET_MULTI\|^b"' "$harvest_dir/out" \
+  || [[ "$(cat "$harvest_dir/sens_count")" != 2 ]]; then
+  fail "harvest let a multi-line secret-shaped export through"
+else
+  pass "harvest keeps multi-line secret-shaped exports out"
+fi
+printf 'export FIRST=1\nalias bad="never closed\nexport AFTER=1\n' >"$harvest_dir/zshrc2"
+(
+  eval "$(sed -n '/^_harvest_statements() {/,/^}/p' "$repo_root/install.sh")"
+  _harvest_statements "$harvest_dir/zshrc2" "$harvest_dir/out2" "$harvest_dir/sens2" "$harvest_dir/unparsed2"
+)
+if grep -qxF 'export FIRST=1' "$harvest_dir/out2" && ! grep -q 'AFTER\|never closed' "$harvest_dir/out2" \
+  && grep -q 'never closed' "$harvest_dir/unparsed2"; then
+  pass "harvest stops at an unparseable statement and leaves the rest in the backup"
+else
+  fail "harvest copied part of an unterminated statement"
+fi
+
+clean_home="$(mktemp -d)"
+mkdir -p "$clean_home/pyenv/versions/3.11.9" "$clean_home/pyenv/versions/3.13.1" \
+  "$clean_home/pyenv/versions/3.11.9/envs/proj" "$clean_home/pyenv/versions/myvenv" \
+  "$clean_home/pyenv/versions/linkenv" "$clean_home/pyenv/versions/keepme"
+: >"$clean_home/pyenv/versions/linkenv/pyvenv.cfg"
+(
+  export HOME="$clean_home" PYENV_ROOT="$clean_home/pyenv" GREEN="" RED="" NC=""
+  # shellcheck disable=SC2329
+  pyenv() {
+    case "$1" in
+      versions) printf '%s\n' 3.11.9 3.11.9/envs/proj 3.13.1 myvenv linkenv keepme ;;
+      uninstall) rm -rf "$PYENV_ROOT/versions/$3" ;;
+    esac
+  }
+  MACSMITH_PYENV_KEEP="keepme"
+  eval "$(extract_function "$repo_root/macsmith.sh" _pyenv_remove_all_but)"
+  _pyenv_remove_all_but 3.13.1 >/dev/null 2>&1
+)
+if [[ ! -d "$clean_home/pyenv/versions/3.11.9" && -d "$clean_home/pyenv/versions/3.13.1" \
+  && -d "$clean_home/pyenv/versions/keepme" && -f "$clean_home/pyenv/versions/linkenv/pyvenv.cfg" ]]; then
+  pass "MACSMITH_CLEAN_PYENV=1 removes old interpreters but keeps virtualenvs"
+else
+  fail "MACSMITH_CLEAN_PYENV=1 removed a virtualenv or kept an old interpreter"
+fi
+mkdir -p "$clean_home/.rubies"
+rc_out="$(
+  export HOME="$clean_home" GREEN="" RED="" NC=""
+  eval "$(extract_function "$repo_root/macsmith.sh" _chruby_remove_all_but)"
+  _chruby_remove_all_but ruby-3.4.7 2>&1
+  print -r -- "rc=$?"
+)"
+if [[ "$rc_out" == *"rc=0"* && "$rc_out" != *"no matches found"* ]]; then
+  pass "MACSMITH_CLEAN_CHRUBY=1 copes with an empty ~/.rubies"
+else
+  fail "MACSMITH_CLEAN_CHRUBY=1 failed with no ruby-* directory: $rc_out"
+fi
+mkdir -p "$clean_home/.rubies/ruby-3.3.0" "$clean_home/.rubies/ruby-3.4.7"
+(
+  export HOME="$clean_home" GREEN="" RED="" NC=""
+  eval "$(extract_function "$repo_root/macsmith.sh" _chruby_remove_all_but)"
+  _chruby_remove_all_but ruby-3.4.7 >/dev/null 2>&1
+)
+if [[ ! -d "$clean_home/.rubies/ruby-3.3.0" && -d "$clean_home/.rubies/ruby-3.4.7" ]]; then
+  pass "MACSMITH_CLEAN_CHRUBY=1 removes only the other rubies"
+else
+  fail "MACSMITH_CLEAN_CHRUBY=1 removed the wrong rubies"
 fi
 
 if [[ $failures -ne 0 ]]; then
