@@ -603,6 +603,96 @@ else
   pass "update passes only the paths compaudit lists to chmod"
 fi
 
+latin_home="$tmp_root/latin1-home"
+mkdir -p "$latin_home"
+latin_zprofile() {
+  printf 'export KEEP_TOP=1\n# caf\xe9 \xe6\xf8\xe5\n'
+  print -r -- '# ==================== FINAL PATH CLEANUP (FOR .ZPROFILE) ===================='
+  print -r -- 'export PATH="$HOME/.local/bin:$PATH"'
+  print -r -- '# End macsmith managed block'
+  print -r -- 'export KEEP_BOTTOM=1'
+}
+latin_zprofile >"$latin_home/.zprofile"
+LC_ALL=en_US.UTF-8 HOME="$latin_home" NO_COLOR=1 \
+  bash "$repo_root/scripts/uninstall-macsmith.sh" --yes >"$tmp_root/latin1-uninstall.out" 2>&1
+if grep -q '^export KEEP_TOP=1$' "$latin_home/.zprofile" \
+  && grep -q '^export KEEP_BOTTOM=1$' "$latin_home/.zprofile" \
+  && ! grep -q 'FINAL PATH CLEANUP' "$latin_home/.zprofile" \
+  && [[ -z "$(print -rl -- "$latin_home"/.zprofile.macsmith.*(N))" ]]; then
+  pass "uninstall keeps a non-UTF-8 zprofile intact in a UTF-8 locale"
+else
+  fail "uninstall truncated or left temp files for a non-UTF-8 zprofile"
+fi
+
+refresh_home="$tmp_root/latin1-refresh"
+mkdir -p "$refresh_home"
+latin_zprofile >"$refresh_home/.zprofile"
+(
+  export HOME="$refresh_home" LC_ALL=en_US.UTF-8
+  YELLOW="" NC="" RED="" GREEN="" BLUE=""
+  typeset -ga _UPGRADE_TMP_FILES=()
+  eval "$(extract_function "$repo_root/macsmith.sh" _atomic_write_preserving_mode)"
+  eval "$(extract_function "$repo_root/macsmith.sh" _rotate_backups)"
+  eval "$(extract_function "$repo_root/macsmith.sh" _refresh_zprofile_block)"
+  _refresh_zprofile_block "$repo_root/install.sh" >/dev/null 2>&1
+)
+if grep -q '^export KEEP_TOP=1$' "$refresh_home/.zprofile" \
+  && grep -q '^export KEEP_BOTTOM=1$' "$refresh_home/.zprofile" \
+  && grep -q '^# End macsmith managed block$' "$refresh_home/.zprofile"; then
+  pass "upgrade zprofile refresh keeps a non-UTF-8 zprofile intact"
+else
+  fail "upgrade zprofile refresh lost content of a non-UTF-8 zprofile"
+fi
+
+if grep -nE "(^|[^_A-Z=])(awk|sed) .*(FINAL PATH CLEANUP|USER CUSTOMIZATIONS)" \
+  "$repo_root/install.sh" "$repo_root/macsmith.sh" | grep -v 'LC_ALL=C' | grep -q .; then
+  fail "a zprofile/zshrc awk or sed runs without LC_ALL=C"
+else
+  pass "zprofile/zshrc awk and sed pin LC_ALL=C"
+fi
+
+cargo_bin="$tmp_root/cargo-bin"
+mkdir -p "$cargo_bin"
+cat >"$cargo_bin/cargo" <<'CARGO'
+#!/bin/sh
+if [ "$1 $2" = "install --list" ]; then
+  printf 'ripgrep v14.0.0:\n    rg\n'
+  printf 'mytool v0.1.0 (/Users/someone/src/mytool):\n    mytool\n'
+  printf 'gittool v0.2.0 (https://example.invalid/x/gittool#abc1234):\n    gittool\n'
+  exit 0
+fi
+printf '%s\n' "$*" >>"$CARGO_CALLS"
+echo "Ignored package \`$2\` as it is already installed"
+CARGO
+chmod +x "$cargo_bin/cargo"
+(
+  export CARGO_CALLS="$tmp_root/cargo-calls" PATH="$cargo_bin:$PATH"
+  : >"$CARGO_CALLS"
+  GREEN="" NC="" BLUE="" RED=""
+  _timeout() { shift; "$@"; }
+  eval "$(extract_function "$repo_root/macsmith.sh" _cargo_update_packages)"
+  _cargo_update_packages >/dev/null 2>&1
+)
+if [[ "$(<"$tmp_root/cargo-calls")" == "install ripgrep" ]]; then
+  pass "cargo update skips git and path installed crates"
+else
+  fail "cargo update touched non-registry crates: $(<"$tmp_root/cargo-calls")"
+fi
+
+for installer in install.sh dev-tools.sh; do
+  arg_home="$tmp_root/arg-home-${installer%.sh}"
+  mkdir -p "$arg_home"
+  HOME="$arg_home" zsh "$repo_root/$installer" --help >"$tmp_root/arg-help.out" 2>&1
+  help_rc=$?
+  HOME="$arg_home" zsh "$repo_root/$installer" --bogus >"$tmp_root/arg-bogus.out" 2>&1
+  bogus_rc=$?
+  if [[ $help_rc -eq 0 && $bogus_rc -eq 2 && -z "$(ls -A "$arg_home")" ]]; then
+    pass "$installer answers --help and rejects unknown arguments without installing"
+  else
+    fail "$installer argument handling (help=$help_rc bogus=$bogus_rc)"
+  fi
+done
+
 if [[ $failures -ne 0 ]]; then
   print -ru2 -- "$failures regression test(s) failed"
   exit 1

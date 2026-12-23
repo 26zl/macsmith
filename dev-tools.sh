@@ -10,6 +10,22 @@
 
 set +e  # Allow optional components to fail
 
+case "${1:-}" in
+  "") ;;
+  check|test) ;;
+  -h|--help)
+    echo "Usage: dev-tools.sh [check|test]"
+    echo "  (none)  interactively install language toolchains"
+    echo "  check   dry run: show what would be installed"
+    echo "  test    test tool detection"
+    exit 0
+    ;;
+  *)
+    echo "Unknown argument: $1 (see --help)" >&2
+    exit 2
+    ;;
+esac
+
 # Concurrent-run protection
 if [[ -z "${HOME:-}" ]]; then
   echo "ERROR: HOME is not set; refusing to install tools into an unknown user profile" >&2

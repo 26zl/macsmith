@@ -173,6 +173,7 @@ Concrete footprint before you commit to `curl | zsh`. Everything destructive to 
 - `MACSMITH_UPDATE_CHECK=1` — opt in to a daily update check on shell start (off by default)
 - `NONINTERACTIVE=1` — run without prompts, accepting each prompt's default (`[Y]` => yes, `[N]` => no)
 - `MACSMITH_YES=1` — explicit unattended mode; answer "yes" to every prompt
+- `MACSMITH_SKIP_PROFILES=1` — `install.sh` skips the optional sysadmin profiles
 - `MACSMITH_FIX_RUBY_GEMS=1` — auto-fix Ruby gem permissions during `update` (on by default; set `0` to disable)
 - `MACSMITH_ALLOW_CHECKSUM_ONLY_UPGRADE=1` — ⚠️ allow `upgrade` when GitHub provenance cannot be verified (off by default)
 - `MACSMITH_ALLOW_UNSIGNED_UPGRADE=1` — ⚠️ opt `upgrade` into downloading GitHub's **unverified** zipball when a tag has no checksummed release asset (off by default; normal releases ship a verified `.sha256`)

@@ -1215,8 +1215,9 @@ _cargo_update_packages() {
   
   echo "${GREEN}[Cargo]${NC} Upgrading globally installed packages..."
   
-  # Get list of installed packages
-  local installed_packages=$(cargo install --list 2>/dev/null | grep -E '^[a-z]' | awk '{print $1}')
+  # Only crates.io installs: git/path/alternate-registry entries carry "(source)" in the header
+  # and `cargo install <name>` would replace them with the crates.io crate of that name.
+  local installed_packages=$(cargo install --list 2>/dev/null | grep -E '^[a-z][^(]*:$' | awk '{print $1}')
   
   if [[ -z "$installed_packages" ]]; then
     echo "  ${BLUE}INFO:${NC} No globally installed cargo packages found"
@@ -4189,7 +4190,7 @@ _refresh_zprofile_block() {
   [[ -f "$src" ]] || return 0
 
   local block
-  block="$(awk '
+  block="$(LC_ALL=C awk '
     /^# =+ FINAL PATH CLEANUP \(FOR \.ZPROFILE\) =+/ { grab = 1 }
     grab { print }
     grab && /^# End macsmith managed block$/ { exit }
@@ -4206,11 +4207,14 @@ _refresh_zprofile_block() {
   # user's .zprofile can't start (or fail to close) the strip.
   local existing=""
   if [[ -f "$zprofile" ]]; then
-    existing="$(awk '
+    if ! existing="$(LC_ALL=C awk '
       /^# =+ FINAL PATH CLEANUP \(FOR \.ZPROFILE\) =+$/ { skip = 1; next }
       skip && /^# End macsmith managed block$/ { skip = 0; next }
       !skip { print }
-    ' "$zprofile")"
+    ' "$zprofile")"; then
+      echo "  ${YELLOW}WARN:${NC} could not read ~/.zprofile; left it unchanged"
+      return 1
+    fi
   fi
 
   # Restore install.sh's single blank line before the managed marker.
@@ -4454,7 +4458,13 @@ _self_upgrade() {
       else
         _rotate_backups "$zshrc"
         if grep -q "# USER CUSTOMIZATIONS" "$zshrc" 2>/dev/null; then
-          user_section="$(sed -n '/^# USER CUSTOMIZATIONS/,$p' "$zshrc" | tail -n +2)"
+          if ! user_section="$(LC_ALL=C sed -n '/^# USER CUSTOMIZATIONS/,$p' "$zshrc")"; then
+            echo "  ${RED}Failed: could not read USER CUSTOMIZATIONS from ~/.zshrc (original left unchanged)${NC}"
+            upgrade_failed=true
+            zshrc_ready=false
+            failed_artifacts+=("$zshrc_backup")
+          fi
+          user_section="$(printf '%s\n' "$user_section" | tail -n +2)"
         fi
         if [[ -n "$user_section" ]]; then
           if ! printf '%s' "$new_zshrc_content" | grep -q "# USER CUSTOMIZATIONS"; then
@@ -4894,6 +4904,7 @@ _print_main_help() {
   echo "  verify              - Verify installed tools and their versions"
   echo "  versions            - Display detailed version info for all tools"
   echo "  doctor              - Diagnose common setup issues (read-only)"
+  echo "  version             - Print the installed macsmith version (also --version)"
   echo "  upgrade             - Update macsmith itself (checksum + provenance verified)"
   echo "  install             - Re-run install.sh (tweak profiles, pick up core updates)"
   echo "  dev-tools           - Re-run dev-tools.sh (add/remove language toolchains)"
@@ -4950,6 +4961,13 @@ case "${1:-}" in
     ;;
   doctor)
     doctor
+    ;;
+  version|--version|-v)
+    if [[ -f "$DATA_DIR/version" ]]; then
+      echo "macsmith $(<"$DATA_DIR/version")"
+    else
+      echo "macsmith (version unknown)"
+    fi
     ;;
   uninstall-profile)
     uninstall_profile "${@:2}"

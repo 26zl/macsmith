@@ -4,6 +4,20 @@
 
 set +e  # Allow optional components to fail (will be set per function)
 
+case "${1:-}" in
+  "") ;;
+  -h|--help)
+    echo "Usage: ./install.sh"
+    echo "Installs Homebrew, the zsh setup and the macsmith command. Takes no arguments."
+    echo "Environment variables are listed in the README."
+    exit 0
+    ;;
+  *)
+    echo "Unknown argument: $1 (install.sh takes none; see --help)" >&2
+    exit 2
+    ;;
+esac
+
 # Concurrent-run protection + interrupt handling.
 # Track atomic-write temporary files for cleanup.
 if [[ -z "${HOME:-}" ]]; then
@@ -1134,17 +1148,24 @@ setup_zprofile_path_cleanup() {
     if [[ "$zprofile_has_managed" == true ]]; then
       # Strip the existing block, matching the full marker lines with anchored
       # regexes so a stray copy of the marker text elsewhere can't misfire.
-      zprofile_existing="$(awk '
+      # LC_ALL=C: BSD awk aborts on invalid UTF-8 and would truncate the output.
+      if ! zprofile_existing="$(LC_ALL=C awk '
         /^# =+ FINAL PATH CLEANUP \(FOR \.ZPROFILE\) =+$/ { skip = 1; next }
         skip && /^# End macsmith managed block$/ { skip = 0; next }
         !skip { print }
-      ' "$zprofile_file")"
+      ' "$zprofile_file")"; then
+        echo "${RED}❌ Could not read $zprofile_file; refusing to modify it${NC}" >&2
+        return 1
+      fi
     elif [[ "$zprofile_has_legacy" == true ]]; then
       # Preserve content before a legacy final block (anchored start marker).
-      zprofile_existing="$(awk '
+      if ! zprofile_existing="$(LC_ALL=C awk '
         /^# =+ FINAL PATH CLEANUP \(FOR \.ZPROFILE\) =+$/ { exit }
         { print }
-      ' "$zprofile_file")"
+      ' "$zprofile_file")"; then
+        echo "${RED}❌ Could not read $zprofile_file; refusing to modify it${NC}" >&2
+        return 1
+      fi
       echo "  ${BLUE}INFO:${NC} Removed legacy unmanaged tail from .zprofile backup copy"
     else
       zprofile_existing="$(cat "$zprofile_file")"
@@ -1544,7 +1565,10 @@ install_zsh_config() {
   if [[ -f "$HOME/.zshrc" ]]; then
     # Extract user customizations added after our managed config
     if grep -q "# USER CUSTOMIZATIONS" "$HOME/.zshrc" 2>/dev/null; then
-      user_customizations="$(sed -n '/^# USER CUSTOMIZATIONS/,$ p' "$HOME/.zshrc")"
+      if ! user_customizations="$(LC_ALL=C sed -n '/^# USER CUSTOMIZATIONS/,$ p' "$HOME/.zshrc")"; then
+        echo "${RED}❌ Could not read your USER CUSTOMIZATIONS from ~/.zshrc; refusing to replace it${NC}" >&2
+        return 1
+      fi
     fi
 
     echo "${YELLOW}📦 Backing up existing .zshrc to $zshrc_backup...${NC}"
