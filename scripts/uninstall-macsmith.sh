@@ -243,15 +243,16 @@ if [[ -f "$ZPROFILE" ]]; then
         _orig_perms="$(stat -f '%Lp' "$ZPROFILE" 2>/dev/null || echo "")"
         # Match the full marker lines with anchored regexes so a stray copy of
         # the marker text elsewhere can't start (or fail to close) the strip.
-        awk '
+        _awk_rc=0
+        LC_ALL=C awk '
           /^# =+ FINAL PATH CLEANUP \(FOR \.ZPROFILE\) =+$/ { in_block=1; next }
           in_block && /^# End macsmith managed block$/ { in_block=0; next }
           !in_block { print }
-        ' "$ZPROFILE" > "$local_tmp"
+        ' "$ZPROFILE" > "$local_tmp" || _awk_rc=$?
         if [[ -n "$_orig_perms" ]]; then
           chmod "$_orig_perms" "$local_tmp"
         fi
-        if mv -f "$local_tmp" "$ZPROFILE"; then
+        if [[ $_awk_rc -eq 0 ]] && mv -f "$local_tmp" "$ZPROFILE"; then
           log_ok "stripped managed block from $ZPROFILE"
           ZPROFILE_CHANGED=1
         else
@@ -294,14 +295,15 @@ if [[ -f "$ZPROFILE" ]]; then
           local_tmp="$(mktemp "${ZPROFILE}.macsmith.XXXXXX")"
           umask "$_old_umask"
           _orig_perms="$(stat -f '%Lp' "$ZPROFILE" 2>/dev/null || echo "")"
-          awk '
+          _awk_rc=0
+          LC_ALL=C awk '
             index($0, "FINAL PATH CLEANUP (FOR .ZPROFILE)") { exit }
             { print }
-          ' "$ZPROFILE" > "$local_tmp"
+          ' "$ZPROFILE" > "$local_tmp" || _awk_rc=$?
           if [[ -n "$_orig_perms" ]]; then
             chmod "$_orig_perms" "$local_tmp"
           fi
-          if mv -f "$local_tmp" "$ZPROFILE"; then
+          if [[ $_awk_rc -eq 0 ]] && mv -f "$local_tmp" "$ZPROFILE"; then
             log_ok "stripped legacy managed block from $ZPROFILE"
             ZPROFILE_CHANGED=1
           else
@@ -339,15 +341,16 @@ if [[ -f "$ZPROFILE" ]]; then
         _go_tmp="$(mktemp "${ZPROFILE}.macsmith.XXXXXX")"
         umask "$_old_umask"
         _go_perms="$(stat -f '%Lp' "$ZPROFILE" 2>/dev/null || echo "")"
-        awk '
+        _awk_rc=0
+        LC_ALL=C awk '
           /^# Managed by macsmith - Go configuration$/          { in_go=1; next }
           in_go && /^[[:space:]]*$/                              { next }
           in_go && /^[[:space:]]*export[[:space:]]+GOROOT/       { next }
           in_go && /^[[:space:]]*export[[:space:]]+PATH.*GOROOT/ { next }
           { in_go=0; print }
-        ' "${ZPROFILE:?}" > "$_go_tmp"
+        ' "${ZPROFILE:?}" > "$_go_tmp" || _awk_rc=$?
         [[ -n "$_go_perms" ]] && chmod "$_go_perms" "$_go_tmp"
-        if mv -f "$_go_tmp" "$ZPROFILE"; then
+        if [[ $_awk_rc -eq 0 ]] && mv -f "$_go_tmp" "$ZPROFILE"; then
           log_ok "removed Go configuration block from $ZPROFILE"
           ZPROFILE_CHANGED=1
         else
