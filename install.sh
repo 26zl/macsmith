@@ -408,7 +408,7 @@ _harvest_statements() {
   _HARVEST_SENSITIVE_COUNT=0
   _HARVEST_UNPARSED_COUNT=0
   local skip_export_re='^[[:space:]]*export[[:space:]]+(ZSH|ZSH_THEME|plugins|PATH|NVM_DIR|PYENV_ROOT|GEM_HOME|GEM_PATH|PIPX_DEFAULT_PYTHON|HOMEBREW_PREFIX)='
-  local skip_alias_re="^[[:space:]]*alias[[:space:]]+(ls|myip|flushdns|reloadzsh|reload|change|mysqlstart|mysqlstop|mysqlstatus|mysqlrestart|mysqlconnect|update|verify|versions|upgrade|sys-install|dev-tools|doctor|uninstall-profile|uninstall-nix|uninstall-macsmith|setup-github|gst|gd|gds|gp|gpl|gf|gb|gco|gcb|gcm|gca|glog)="
+  local skip_alias_re="^[[:space:]]*alias[[:space:]]+(ls|myip|flushdns|reloadzsh|reload|change|mysqlstart|mysqlstop|mysqlstatus|mysqlrestart|mysqlconnect|update|verify|versions|upgrade|sys-install|dev-tools|doctor|uninstall-profile|harden|uninstall-nix|uninstall-macsmith|setup-github|gst|gd|gds|gp|gpl|gf|gb|gco|gcb|gcm|gca|glog)="
   local sensitive_re='(^|[[:space:]])[A-Za-z0-9_]*(TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|API[_-]?KEY|APIKEY|PRIVATE[_-]?KEY|PRIVATE[_-]?TOKEN|ACCESS[_-]?KEY|SECRET[_-]?KEY|SSH[_-]?KEY|GPG[_-]?KEY|SIGNING[_-]?KEY|ENCRYPTION[_-]?KEY|SESSION[_-]?KEY|BEARER|CREDENTIAL)[A-Za-z0-9_]*='
   local key_re='(^|[[:space:]])[A-Za-z0-9_]*KEY='
   local benign_key_re='(^|[[:space:]])(HOTKEY|HOT_KEY|PATH_KEY|MONKEY|DONKEY|TURKEY|JOCKEY|LACKEY|WHISKEY|LOWKEY|LOW_KEY)='
@@ -1170,6 +1170,14 @@ setup_github_script() {
   _install_bundled_script setup-github.sh setup-github "GitHub setup (gh login + git identity)" setup-github
 }
 
+setup_harden_script() {
+  _install_bundled_script macsmith-harden.sh macsmith-harden "Security choices" harden
+}
+
+setup_brew_cooldown_script() {
+  _install_bundled_script brew-cooldown.sh brew-cooldown "Homebrew delay (off until you turn it on)" brew-cooldown
+}
+
 setup_nix_path() {
   # Configure PATH only for a complete Nix installation.
   if command -v nix >/dev/null 2>&1 || [[ -f /nix/var/nix/profiles/default/bin/nix ]]; then
@@ -1392,6 +1400,8 @@ install_sysadmin_tools() {
   # shellcheck disable=SC2296
   local netsec_casks=("${(@f)$(_profile_packages netsec cask)}")
   # shellcheck disable=SC2296
+  local security_casks=("${(@f)$(_profile_packages security cask)}")
+  # shellcheck disable=SC2296
   local devops_formulae=("${(@f)$(_profile_packages devops formula)}")
   # shellcheck disable=SC2296
   local devops_casks=("${(@f)$(_profile_packages devops cask)}")
@@ -1447,6 +1457,8 @@ install_sysadmin_tools() {
       wireshark-app)  echo "Wireshark.app" ;;
       multipass)      echo "Multipass.app" ;;
       ghostty)        echo "Ghostty.app" ;;
+      lulu)           echo "LuLu.app" ;;
+      blockblock)     echo "BlockBlock Helper.app" ;;
       *)              echo "" ;;
     esac
   }
@@ -1566,6 +1578,15 @@ install_sysadmin_tools() {
     _brew_batch "netsec" "${netsec_formulae[@]}"
     _brew_batch_cask "netsec-casks" "${netsec_casks[@]}"
     _profile_done "Network/security tools"
+  fi
+
+  if _profile_complete --cask "${security_casks[@]}"; then
+    echo "${GREEN}✅ Security apps already installed (skipping prompt)${NC}"
+  elif _ask_user "${YELLOW}📦 Install security apps (LuLu asks before a program goes online, BlockBlock tells when one installs itself)?" "N"; then
+    profile_failures=0
+    _brew_batch_cask "security-casks" "${security_casks[@]}"
+    _profile_done "Security apps"
+    echo "  ${BLUE}INFO:${NC} Open LuLu and BlockBlock once each: macOS has to be told to allow them"
   fi
 
   if _profile_complete --formula "${devops_formulae[@]}" --cask "${devops_casks[@]}"; then
@@ -1875,6 +1896,8 @@ main() {
   setup_uninstall_nix_script || { warn "Nix uninstaller install failed"; ((install_failures++)); }
   setup_uninstall_macsmith_script || { warn "macsmith uninstaller install failed"; ((install_failures++)); }
   setup_github_script || { warn "GitHub setup script install failed"; ((install_failures++)); }
+  setup_harden_script || { warn "Security choices script install failed"; ((install_failures++)); }
+  setup_brew_cooldown_script || { warn "Homebrew delay script install failed"; ((install_failures++)); }
   if ! setup_zprofile_path_cleanup; then echo "${RED}❌ Critical: PATH cleanup setup failed${NC}"; exit 1; fi
   if ! install_zsh_config; then echo "${RED}❌ Critical: zsh configuration installation failed${NC}"; exit 1; fi
   if ! refresh_environment; then echo "${RED}❌ Critical: Environment refresh failed${NC}"; exit 1; fi
@@ -1931,6 +1954,7 @@ main() {
   echo "  - update     : Update all tools, package managers, and language runtimes"
   echo "  - verify     : Check status of all installed tools"
   echo "  - versions   : Display versions of all tools"
+  echo "  - harden     : Security choices, all off until you turn them on (a wait for new packages, limits for Claude Code, ...)"
   echo ""
   
   # In CI/non-interactive mode, verify that commands are immediately available

@@ -75,7 +75,9 @@ doctor             # diagnose common setup issues (read-only)
 upgrade            # pull the latest release (SHA-256 + GitHub provenance verified; rewrites ~/.zshrc after a backup, keeping # USER CUSTOMIZATIONS)
 sys-install        # re-run install.sh (add/remove sysadmin profiles, apply shell-config/~/.zshrc updates)
 dev-tools          # re-run dev-tools.sh (add/remove language toolchains)
-uninstall-profile  # brew-uninstall a sysadmin profile's packages (power-user/crypto/netsec/devops/databases)
+uninstall-profile  # brew-uninstall a sysadmin profile's packages (power-user/crypto/netsec/security/devops/databases)
+harden             # security choices, all off until you turn them on (see Security choices)
+brew-cooldown      # Homebrew's part of them: status, now <package>, on, off
 setup-github       # log in to GitHub (gh) and derive your global git identity from the account
 uninstall-nix      # bundled macOS Nix uninstaller (--dry-run / --yes)
 uninstall-macsmith # remove macsmith itself (keeps Homebrew, language tools, your customizations)
@@ -95,7 +97,7 @@ Everything optional is behind a y/n prompt with a sensible default (press Enter 
 **Asked per tool during `./install.sh`**:
 
 - macOS package sources: `mas` **[N]**, `MacPorts` **[N]**, `Nix` **[N]**
-- Sysadmin profiles: power-user CLI **[Y]** (btop, ripgrep, bat, gh, lazygit, tmux, neovim, ghostty, …), crypto/secrets **[Y]** (age, sops, gnupg, pinentry-mac), netsec **[N]** (nmap, masscan, iperf3, Wireshark), devops/SRE **[N]** (orbstack with its docker/kubectl, Terraform via HashiCorp tap, ansible, awscli, powershell, …), databases **[N]** (mysql, postgresql)
+- Sysadmin profiles: power-user CLI **[Y]** (btop, ripgrep, bat, gh, lazygit, tmux, neovim, ghostty, …), crypto/secrets **[Y]** (age, sops, gnupg, pinentry-mac), netsec **[N]** (nmap, masscan, iperf3, Wireshark), security **[N]** (LuLu, BlockBlock), devops/SRE **[N]** (orbstack with its docker/kubectl, Terraform via HashiCorp tap, ansible, awscli, powershell, …), databases **[N]** (mysql, postgresql)
 
 **Asked per tool during `./dev-tools.sh`**:
 
@@ -105,6 +107,26 @@ Everything optional is behind a y/n prompt with a sensible default (press Enter 
 - JVM extras batch **[N]**: Kotlin, Scala, Clojure, Gradle, Maven, Groovy
 
 **Maintenance**: `update` keeps every formula, cask, and language runtime current and removes runtime releases that a newer install of the same line superseded (see `MACSMITH_CLEAN_*` under [Options](#options)); `verify` shows gaps. Project-local files (`package.json`, `go.mod`, `.swift-version`, …) are never touched.
+
+## Security choices
+
+`harden` asks about five things, and all of them are off until you say yes. `harden on <step>` turns one on without asking, `harden off <step>` takes back what `on` wrote and nothing else, and `harden status` shows what is on.
+
+| Step | What it does |
+| --- | --- |
+| `packages` | npm, pnpm, bun, Deno, pip, uv, gem, Bundler, Cargo and NuGet wait seven days before they take a new version, each through its own settings file. `update` does the same for tools installed with `cargo install`, `go install` and `dotnet tool`. A setting you already have is left as it is |
+| `brew` | Homebrew stays seven days behind. A background job saves Homebrew's signed package list once a day and shows `brew` the one from a week ago; third-party taps are kept behind the same way. `brew-cooldown now <package>` gets an urgent fix at once |
+| `claude` | Claude Code may not read private keys, cloud logins, `.env` files or password databases, and the commands it runs stay in its sandbox |
+| `proxy` | This Mac stops asking every network it joins for a proxy to send its traffic through. Needs your password |
+| `airplay` | Other devices can no longer play to this Mac |
+
+A hijacked release is usually found within days, and that is what the wait is for. Its limits:
+
+- It does not cover language runtimes, MacPorts, Nix, Yarn, Conda, VS Code extensions, Homebrew's own program, apps that update themselves, or versions a project has already locked.
+- Security fixes wait too. Each settings file says how to skip the wait once; in NuGet's, change the number.
+- Homebrew's older list still has a version that was taken back since. `brew-cooldown` pins the packages this applies to and tells you, but only for Homebrew's own packages, not for third-party taps.
+- Go modules have no release date, only the commit's, and whoever made the commit chose it.
+- pip 26.0 stops with an error on the setting; 25.3 and 26.1 understand it. `PIP_CONFIG_FILE=/dev/null pip install -U pip` gets you past it.
 
 ## What changes on your machine
 
@@ -117,7 +139,7 @@ Concrete footprint before you commit to `curl | zsh`. Everything destructive to 
 
 - `~/.zshrc` — **overwritten** with macsmith's shell config. Previous file saved to `~/.zshrc.backup.YYYYMMDD_HHMMSS`. User-defined `alias`/`export` lines are harvested into `~/.zshrc.local` (secret-shaped exports — `*_TOKEN`, `*_SECRET`, `*_KEY` — are deliberately skipped).
 - `~/.zprofile` — managed block appended between `# FINAL PATH CLEANUP` and `# End macsmith managed block` markers. Previous file saved to `~/.zprofile.backup.YYYYMMDD_HHMMSS`.
-- `~/.local/bin/` — adds 4 binaries: `macsmith`, `uninstall-nix-macos`, `uninstall-macsmith`, `setup-github`.
+- `~/.local/bin/` — adds 6 commands: `macsmith`, `uninstall-nix-macos`, `uninstall-macsmith`, `setup-github`, `macsmith-harden`, `brew-cooldown`.
 - `~/.local/share/macsmith/` — created. Stores install-state marker, version file, and mirror of all repo scripts (used by `upgrade` and `uninstall-macsmith`).
 - `~/.config/starship.toml` — written **only if missing**. Existing configs are never overwritten.
 - **Homebrew** — installed at `/opt/homebrew` (Apple Silicon) or `/usr/local` (Intel) if not already present. The Homebrew installer itself requests `sudo`.
@@ -128,6 +150,7 @@ Concrete footprint before you commit to `curl | zsh`. Everything destructive to 
   - `power-user` **[Y]**: 29 formulae + 1 cask (btop, ripgrep, bat, gh, lazygit, tmux, neovim, chezmoi, wget, just, cmake, coreutils, ghostty, …)
   - `crypto/secrets` **[Y]**: 4 formulae (age, sops, gnupg, pinentry-mac)
   - `netsec` **[N]**: 3 formulae + 1 cask (nmap, masscan, iperf3, Wireshark app) — strictly network-layer tools; web-app / DB-exploit scanners are deliberately excluded
+  - `security` **[N]**: 2 casks (LuLu asks before a program goes online, BlockBlock tells when one installs itself; BlockBlock's installer needs `sudo`)
   - `devops/SRE` **[N]**: 14 formulae + 4 casks (Terraform via `hashicorp/tap`, ansible, awscli, helm, k9s, powershell, orbstack — which provides docker, docker compose and kubectl — azure-cli, google-cloud-sdk, multipass, …)
   - `databases` **[N]**: 2 formulae (mysql, postgresql@17)
 - **Language toolchains** (via `./dev-tools.sh`, each one its own `[Y]`/`[N]` prompt):
@@ -138,10 +161,11 @@ Concrete footprint before you commit to `curl | zsh`. Everything destructive to 
   - Swift → `~/.swiftly/`
   - .NET → `/usr/local/share/dotnet/` (via brew cask; `sudo` for first install)
   - Java (OpenJDK), Go, Conda/Miniforge, uv, bun, pnpm, deno — individual prompts
+- **Security choices** (`harden`, never asked during install): the package managers' own settings files, `~/.claude/settings.json`, `~/.homebrew/brew.env` with a LaunchAgent and `~/.local/share/brew-cooldown/`, and one macOS setting each for `proxy` and `airplay`.
 - **MacPorts** → `/opt/local/`. Every install and every update needs `sudo`.
 - **Nix** → `/nix/` APFS volume + `/etc/nix/` + `LaunchDaemons` + `_nixbld1..32` users + `nixbld` group + edits to `/etc/synthetic.conf` and `/etc/fstab`. **System-wide, daemon-based, `sudo` required, 10–20 min.** Largest footprint of anything we offer.
 
-**Never touched**:
+**Never touched** (apart from what a step in `harden` names, if you turn it on):
 
 - Existing Homebrew formulae/casks you installed yourself — `update` only upgrades by default; `brew autoremove` and `gem cleanup` run only when you opt in via `MACSMITH_CLEAN_BREW=1` / `MACSMITH_CLEAN_GEM=1`.
 - Project-local files (`package.json`, `Gemfile`, `go.mod`, `.swift-version`, `.python-version`, `.nvmrc`, …).
@@ -151,7 +175,8 @@ Concrete footprint before you commit to `curl | zsh`. Everything destructive to 
 
 **Reversing it**:
 
-- `uninstall-macsmith` — removes the 4 binaries, `~/.local/share/macsmith/`, the managed `.zprofile` block, and offers to restore `~/.zshrc` from the oldest non-macsmith backup. Does NOT touch Homebrew or language toolchains.
+- `harden off <step>` — takes back what that step wrote. Do this before `uninstall-macsmith`, which leaves those settings alone, apart from the Homebrew delay.
+- `uninstall-macsmith` — turns the Homebrew delay off, removes the 6 commands, `~/.local/share/macsmith/`, the managed `.zprofile` block, and offers to restore `~/.zshrc` from the oldest non-macsmith backup. Does NOT touch Homebrew or language toolchains.
 - `uninstall-profile <name>` — `brew uninstall` a sysadmin profile's formulae + casks.
 - `uninstall-nix` — full Nix removal including the APFS volume (the volume-delete step always requires typing `yes` — `--yes` on everything else, never there).
 - Language toolchains: removed by their own tools (`rm -rf ~/.pyenv`, `brew uninstall go`, `rustup self uninstall`, …).
@@ -235,7 +260,7 @@ Two bundled scripts, both defensive with `--dry-run` and `--yes` flags. Run `--d
 
 ### Remove macsmith itself
 
-`uninstall-macsmith` removes what macsmith installed (binaries in `~/.local/bin/`, `~/.local/share/macsmith/`, the managed PATH block in `~/.zprofile`) and offers to restore `~/.zshrc` from the oldest non-macsmith-managed backup (skips `.zshrc.backup.*` files that look like they were made by a prior macsmith run so you get your original pre-macsmith config, not a macsmith template). Also offers to remove `~/.config/starship.toml`. It **keeps** Homebrew, any installed formulae/casks, language toolchains (pyenv/nvm/chruby/rustup/swiftly/go/…), `~/.zshrc.local`, and every file you created.
+`uninstall-macsmith` removes what macsmith installed (binaries in `~/.local/bin/`, `~/.local/share/macsmith/`, the managed PATH block in `~/.zprofile`), turns the Homebrew delay off if it is on, and offers to restore `~/.zshrc` from the oldest non-macsmith-managed backup (skips `.zshrc.backup.*` files that look like they were made by a prior macsmith run so you get your original pre-macsmith config, not a macsmith template). Also offers to remove `~/.config/starship.toml`. It **keeps** Homebrew, any installed formulae/casks, language toolchains (pyenv/nvm/chruby/rustup/swiftly/go/…), `~/.zshrc.local`, and every file you created.
 
 ```bash
 uninstall-macsmith --dry-run     # show what will change

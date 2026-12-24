@@ -31,6 +31,14 @@ https://distfiles.macports.org/MacPorts/${macports_tarball}
 https://download.swift.org/swiftly/darwin/swiftly.pkg
 https://go.dev/dl/?mode=json
 
+# --- version lookups for the package wait (data) ---
+https://index.crates.io/$dir/$name
+https://api.nuget.org/v3/registration5-gz-semver2/$id/index.json
+# brew-cooldown: Homebrew's signed package list, which brew itself verifies
+https://formulae.brew.sh/api/internal/$name
+# macsmith-harden: the default source, written to NuGet.Config when there is none
+https://api.nuget.org/v3/index.json
+
 # --- network probes (public IP echo) ---
 https://ifconfig.me
 

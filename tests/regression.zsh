@@ -473,7 +473,7 @@ manifest="$repo_root/config/profiles.conf"
 manifest_errors="$(awk -F'|' '
   /^#/ || NF == 0 { next }
   NF != 3 { print "invalid field count at line " NR; next }
-  $1 !~ /^(power-user|crypto|netsec|devops|databases)$/ { print "invalid profile at line " NR }
+  $1 !~ /^(power-user|crypto|netsec|security|devops|databases)$/ { print "invalid profile at line " NR }
   $2 !~ /^(formula|cask)$/ { print "invalid kind at line " NR }
   $3 !~ /^[A-Za-z0-9@._+\/-]+$/ { print "invalid package at line " NR }
   seen[$1 FS $2 FS $3]++ { print "duplicate package at line " NR }
@@ -676,6 +676,8 @@ chmod +x "$cargo_bin/cargo"
   GREEN="" NC="" BLUE="" RED=""
   # shellcheck disable=SC2329  # called by the extracted function after eval
   _timeout() { shift; "$@"; }
+  DATA_DIR="$tmp_root/no-wait"
+  eval "$(extract_function "$repo_root/macsmith.sh" _wait_days)"
   eval "$(extract_function "$repo_root/macsmith.sh" _cargo_update_packages)"
   _cargo_update_packages >/dev/null 2>&1
 )
@@ -997,6 +999,360 @@ if [[ ! -d "$clean_home/.rubies/ruby-3.3.0" && -d "$clean_home/.rubies/ruby-3.4.
   pass "MACSMITH_CLEAN_CHRUBY=1 removes only the other rubies"
 else
   fail "MACSMITH_CLEAN_CHRUBY=1 removed the wrong rubies"
+fi
+
+# A program that answers instead of the real one; its lines come on stdin.
+stand_in() { { print -r -- '#!/bin/sh'; cat; } >"$1" && chmod +x "$1"; }
+
+# macsmith harden, in a HOME of its own with stand-ins for what it calls.
+hard="$tmp_root/harden"
+mkdir -p "$hard/bin" "$hard/net" "$hard/home/.cargo" "$hard/home/.config/pip" "$hard/home/.claude" "$hard/home/.ssh" "$hard/home/.local/bin"
+print -r -- On >"$hard/net/Wi-Fi"
+print -r -- On >"$hard/net/Thunderbolt Bridge"
+print -r -- Off >"$hard/net/iPhone USB"
+stand_in "$hard/bin/networksetup" <<'SH'
+case $1 in
+  -listallnetworkservices) printf '%s\n' "An asterisk (*) denotes that a network service is disabled." Wi-Fi "*Thunderbolt Bridge" "iPhone USB" ;;
+  -getproxyautodiscovery) echo "Auto Proxy Discovery: $(cat "$HARD/net/$2")" ;;
+  -setproxyautodiscovery) [ "$3" = on ] && echo On >"$HARD/net/$2" || echo Off >"$HARD/net/$2" ;;
+esac
+SH
+stand_in "$hard/bin/defaults" <<'SH'
+case $1 in write) touch "$HARD/quiet" ;; delete) rm "$HARD/quiet" ;; esac
+SH
+stand_in "$hard/bin/lsof" <<'SH'
+[ -n "${HARD_DEAF:-}" ] || [ ! -e "$HARD/quiet" ]
+SH
+stand_in "$hard/home/.local/bin/brew-cooldown" <<'SH'
+case $1 in on) touch "$HARD/cool" ;; off) rm "$HARD/cool" ;; status) [ -e "$HARD/cool" ] && echo "On, 7 days" || echo Off ;; esac
+SH
+stand_in "$hard/bin/sudo" <<<'exec "$@"'
+stand_in "$hard/bin/gh" <<<'exit 1'
+stand_in "$hard/bin/notifyutil" <<<'exit 0'
+harden() {
+  env -u XDG_CONFIG_HOME -u MACSMITH_YES -u NONINTERACTIVE -u CI HARD="$hard" HOME="$hard/home" PATH="$hard/bin:/usr/bin:/bin" \
+    MACSMITH_AIRPLAY_WAIT=0 ${harden_env:+"$harden_env"} /bin/bash "$repo_root/scripts/macsmith-harden.sh" "$@" 2>&1
+}
+harden_files() { (cd "$hard/home" && find . -type f ! -path './.local/share/*' ! -path './.nuget/*' -exec shasum {} + | sort -k 2); }
+
+print -rl -- '; mine' 'save-exact=true' >"$hard/home/.npmrc"
+print -rl -- '[global]' 'uploaded-prior-to = P3D' >"$hard/home/.config/pip/pip.conf"
+print -rl -- '[registry]' 'default = "crates-io"' '' '[net]' 'offline = false' >"$hard/home/.cargo/config.toml"
+printf '{\n  "model": "opus",\n  "permissions": {\n    "deny": [\n      "Read(~/.netrc)"\n    ]\n  }\n}\n' >"$hard/home/.claude/settings.json"
+printf -- '-----BEGIN OPENSSH %s KEY-----\n' PRIVATE >"$hard/home/.ssh/work_key"
+print -r -- "Host *" >"$hard/home/.ssh/config"
+chmod 600 "$hard/home/.npmrc"
+harden_before="$(harden_files)"
+
+harden_out="$(harden_env=NONINTERACTIVE=1; harden)"
+if [[ "$(harden_files)" == "$harden_before" && "$harden_out" != *"[x] packages"* && ! -e "$hard/cool" && ! -e "$hard/quiet" ]]; then
+  pass "harden turns nothing on in an unattended run"
+else
+  fail "harden without a terminal changed something: $harden_out"
+fi
+
+harden_out="$(harden on packages)"
+harden_once="$(harden_files)"
+harden on packages >/dev/null
+if grep -qx 'min-release-age=7' "$hard/home/.npmrc" && [[ "$(stat -f %Lp "$hard/home/.npmrc")" == 600 ]] \
+  && [[ "$(sed -n '1p;3p' "$hard/home/.cargo/config.toml" | tr '\n' ' ')" == '[registry] global-min-publish-age = "7 days" ' ]] \
+  && [[ "$harden_out" == *"kept   ~/.config/pip/pip.conf: uploaded-prior-to = P3D"* && "$(harden_files)" == "$harden_once" ]] \
+  && [[ "$(<"$hard/home/.local/share/macsmith/package-wait-days")" == 7 ]]; then
+  pass "harden on packages adds the wait beside what is there, and only once"
+else
+  fail "harden on packages: $harden_out"
+fi
+
+harden_out="$(harden on claude)"
+if python3 - "$hard/home/.claude/settings.json" <<'PY'
+import json, sys
+settings = json.load(open(sys.argv[1]))
+deny = settings["permissions"]["deny"]
+assert settings["model"] == "opus" and settings["sandbox"]["enabled"]
+assert deny.count("Read(~/.netrc)") == 1 and "Read(~/.ssh/work_key)" in deny and "Read(~/.ssh/config)" not in deny
+PY
+then
+  pass "harden on claude keeps the user's settings and finds a private key by its content"
+else
+  fail "harden on claude: $harden_out"
+fi
+
+harden on proxy airplay >/dev/null
+harden_out="$(harden status)"
+if [[ "$(cat "$hard/net/"* | sort -u)" == Off && -e "$hard/quiet" ]] \
+  && [[ "$harden_out" == *"[x] packages"*"[ ] brew"*"[x] claude"*"[x] proxy"*"[x] airplay"* ]]; then
+  pass "harden turns off proxy discovery and the AirPlay receiver, and status shows what is on"
+else
+  fail "harden proxy/airplay/status: $harden_out"
+fi
+
+harden off packages claude proxy airplay >/dev/null
+if [[ "$(harden_files)" == "$harden_before" && ! -e "$hard/quiet" && ! -e "$hard/home/.local/share/macsmith/package-wait-days" ]] \
+  && [[ "$(<"$hard/net/Wi-Fi") $(<"$hard/net/Thunderbolt Bridge") $(<"$hard/net/iPhone USB")" == "On On Off" ]]; then
+  pass "harden off puts every file and setting back as it was"
+else
+  fail "harden off left something behind"
+  diff <(print -r -- "$harden_before") <(harden_files) >&2
+fi
+
+harden_out="$(harden_env=HARD_DEAF=1; harden on airplay)"
+if [[ $? -ne 0 && "$harden_out" == *"System Settings"* && ! -e "$hard/quiet" ]]; then
+  pass "harden says so when macOS does not follow the AirPlay setting"
+else
+  fail "harden airplay on a macOS that ignores the setting: $harden_out"
+fi
+
+print -r -- '{"broken": ' >"$hard/home/.claude/settings.json"
+if ! harden on claude >/dev/null && [[ "$(<"$hard/home/.claude/settings.json")" == '{"broken": ' ]]; then
+  pass "harden leaves a Claude settings file it cannot read alone"
+else
+  fail "harden changed a broken Claude settings file"
+fi
+
+# brew-cooldown, with a stand-in for Homebrew that has one tap, and package lists written here.
+cool="$tmp_root/cool"
+cool_data="$cool/home/.local/share/brew-cooldown"
+cool_name="packages.arm64_test.jws.json"
+mkdir -p "$cool/bin" "$cool/home/.homebrew" "$cool/cache/api/internal" "$cool/brew/Library/Taps/acme"
+print -r -- "HOMEBREW_NO_ANALYTICS=1" >"$cool/home/.homebrew/brew.env"
+print -r -- "mine" >"$cool/pins"
+stand_in "$cool/bin/brew" <<'SH'
+echo "$*" >>"$COOL/calls"
+case "$*" in
+  --repository) echo "$COOL/brew" ;;
+  --cache) echo "$COOL/cache" ;;
+  --version) echo "Homebrew 5.0" ;;
+  "info --json=v2 jq") [ ! -e "$COOL/unreadable" ] || find "$HOMEBREW_CACHE/api/internal" -type f -exec cp "$COOL/today" {} \; ;;
+  "info --json=v2 "*) echo '{"formulae": [], "casks": [{"tap": "homebrew/cask"}]}' ;;
+  "list --formula") printf '%s\n' good lower gone moved stopped later mine own ;;
+  "list --cask") echo app ;;
+  "list --cask "*) [ "$3" = app ] ;;
+  "list --pinned --"*) cat "$COOL/pins" ;;
+  "pin --"*) echo "$3" >>"$COOL/pins" ;;
+  "unpin --"*) grep -vx "$3" "$COOL/pins" >"$COOL/pins.new"; mv "$COOL/pins.new" "$COOL/pins" ;;
+esac
+SH
+stand_in "$cool/bin/curl" <<'SH'
+while [ "$1" != -o ]; do shift; done
+cp "$COOL/today" "$2"
+SH
+stand_in "$cool/bin/launchctl" <<<'exit 0'
+stand_in "$cool/bin/osascript" <<<'exit 0'
+cooldown() {
+  env -u XDG_CONFIG_HOME COOL="$cool" HOME="$cool/home" PATH="$cool/bin:/usr/bin:/bin" GIT_CONFIG_GLOBAL=/dev/null \
+    /bin/bash "$repo_root/scripts/brew-cooldown.sh" "$@" 2>&1
+}
+cool_list() { # formulae, casks and renamed formulae, in the form Homebrew publishes them
+  python3 -c '
+import json, sys
+formulae, casks, renames = map(json.loads, sys.argv[1:])
+formulae = {name: {"stable_version": v} if isinstance(v, str) else v for name, v in formulae.items()}
+print(json.dumps({"payload": json.dumps({
+    "formulae": formulae, "casks": {name: {"version": v} for name, v in casks.items()},
+    "formula_renames": renames, "cask_renames": {}, "formula_tap_migrations": {}, "cask_tap_migrations": {}})}))' "$@"
+}
+cool_days() { print -r -- $(( ($(date +%s) - $(<"$cool_data/live")) / 86400 )); }
+cool_tap() { git -C "$cool/brew/Library/Taps/acme/homebrew-tap" config --local --get-regexp insteadof; }
+
+cool_out="$(cooldown on)"
+if [[ $? -ne 0 && "$cool_out" == *"Run 'brew update' once"* && ! -e "$cool_data" ]]; then
+  pass "brew-cooldown says what to do when Homebrew has no package list yet"
+else
+  fail "brew-cooldown without a package list: $cool_out"
+fi
+
+git -c init.defaultBranch=main init -q "$cool/up"
+git -C "$cool/up" -c user.name=t -c user.email=t -c commit.gpgsign=false commit -q --allow-empty -m one
+git clone -q "$cool/up" "$cool/brew/Library/Taps/acme/homebrew-tap"
+cool_list '{"good": "1.0"}' '{"app": "1.0"}' '{}' >"$cool/today"
+cp "$cool/today" "$cool/cache/api/internal/$cool_name"
+cooldown on >/dev/null
+cool_out="$(cooldown on)"
+if [[ "$(<"$cool/home/.homebrew/brew.env")" == "HOMEBREW_NO_ANALYTICS=1"$'\n'"HOMEBREW_API_DOMAIN=file://$cool_data/api" ]] \
+  && cmp -s "$cool/today" "$cool_data/api/internal/$cool_name" && plutil -lint -s "$cool/home/Library/LaunchAgents/local.brew-cooldown.plist" \
+  && [[ "$(cool_tap)" == *"file://$cool_data/taps/acme-homebrew-tap.git"* && "$cool_out" == *"Nothing new comes before"* ]]; then
+  pass "brew-cooldown on gives Homebrew its own list and each tap a mirror"
+else
+  fail "brew-cooldown on: $cool_out"
+fi
+
+cool_now=$(date +%s)
+rm -f "$cool_data/lists/"*
+cool_save() { gzip >"$cool_data/lists/$cool_name.$((cool_now - $1)).gz"; }
+cool_list '{"good": "0.9"}' '{"app": "1.9"}' '{}' | cool_save $((10 * 86400))
+cool_list '{"good": "1.0", "lower": "2.0", "gone": "1.0", "moved": "1.0", "stopped": "1.0", "later": "1.0", "mine": "1.0"}' \
+  '{"app": "2.0"}' '{}' | cool_save $((8 * 86400))
+cool_list '{"good": "1.1"}' '{"app": "2.0"}' '{}' | cool_save $((3 * 86400))
+cool_list '{"good": "1.1", "lower": "1.9", "stopped": {"stable_version": "1.0", "disable_args": {":date": "2020-01-01"}},
+  "later": {"stable_version": "1.0", "disable_args": {":date": "2999-01-01"}}}' '{"app": "1.9"}' '{"moved": "elsewhere"}' >"$cool/today"
+cooldown sync >/dev/null
+cool_out="$(cooldown sync)"
+if [[ "$(cool_days)" == 8 && "$(find "$cool_data/lists" -type f | wc -l | tr -d ' ')" == 3 && -z "$cool_out" ]]; then
+  pass "brew-cooldown shows Homebrew the newest list that is seven days old, and drops the ones before it"
+else
+  fail "brew-cooldown picked the list from $(cool_days) days ago: $cool_out"
+fi
+if [[ "$(tr '\n' ' ' <"$cool/pins")" == "mine lower gone stopped app " ]]; then
+  pass "brew-cooldown pins what Homebrew has taken back since, and nothing that only moved or got newer"
+else
+  fail "brew-cooldown pinned: $(tr '\n' ' ' <"$cool/pins")"
+fi
+
+: >"$cool/calls"
+cooldown now app >/dev/null
+if [[ "$(grep -E '^(un)?pin|^upgrade' "$cool/calls" | tr '\n' ' ')" == "unpin --cask app upgrade app pin --cask app " && "$(cool_days)" == 8 ]]; then
+  pass "brew-cooldown now upgrades one app, holds it there, and goes back to the older list"
+else
+  fail "brew-cooldown now: $(tr '\n' ' ' <"$cool/calls")"
+fi
+
+rm -f "$cool_data/lists/"*
+cool_save $((7 * 86400 + 60)) <"$cool/today"
+sed -i '' "s/^[0-9]*/$((cool_now - 7 * 86400 - 60))/" "$cool_data/pinned"
+cooldown sync >/dev/null
+if [[ "$(<"$cool/pins")" == mine ]]; then
+  pass "brew-cooldown lets go of its pins when the older list has caught up, and keeps the user's own"
+else
+  fail "brew-cooldown still pins: $(tr '\n' ' ' <"$cool/pins")"
+fi
+
+cool_list '{"good": "1.2"}' '{}' '{}' >"$cool/today"
+: >"$cool/unreadable"
+rm -f "$cool_data/checked" "$cool_data/lists/"*
+cool_list '{"good": "1.1"}' '{}' '{}' | cool_save $((7 * 86400 + 60))
+cool_out="$(cooldown sync)"
+if [[ "$(cool_days)" == 0 && "$cool_out" == *"could not read the older list"* ]]; then
+  pass "brew-cooldown falls back to today's list, and says so, when Homebrew cannot read the older one"
+else
+  fail "brew-cooldown with an unreadable list: $cool_out"
+fi
+
+cooldown off >/dev/null
+if [[ "$(find "$cool/home" -type f)" == "$cool/home/.homebrew/brew.env" && "$(<"$cool/home/.homebrew/brew.env")" == "HOMEBREW_NO_ANALYTICS=1" ]] \
+  && [[ -z "$(cool_tap)" && "$(<"$cool/pins")" == mine && "$(cooldown status)" == Off ]]; then
+  pass "brew-cooldown off leaves nothing behind"
+else
+  fail "brew-cooldown off left: $(find "$cool/home" -type f | tr '\n' ' ')"
+fi
+
+# With a wait on, `update` picks the version itself for cargo, .NET and Go tools.
+wait_dir="$tmp_root/wait"
+mkdir -p "$wait_dir/data"
+print -r -- 7 >"$wait_dir/data/package-wait-days"
+wait_run() { # evaluates $1 with the wait functions, and with registries, cargo, dotnet and go that answer from here
+  (
+    cd "$wait_dir" || exit 1
+    GREEN="" NC="" BLUE="" RED="" DATA_DIR="$wait_dir/data"
+    local name=""
+    for name in _wait_days _is_newer _wait_pick _wait_crate_version _wait_dotnet_version _wait_go_version \
+      _cargo_update_packages _dotnet_update_tools; do
+      eval "$(extract_function "$repo_root/macsmith.sh" "$name")"
+    done
+    # shellcheck disable=SC2329  # stand-ins called by the extracted functions after eval
+    _timeout() { shift; "$@"; }
+    # shellcheck disable=SC2329
+    _curl_safe() {
+      local url="" day=86400
+      for url; do [[ "$url" != https://* ]] || break; done
+      ago() { date -u -r $(( $(date +%s) - $1 * day )) +%Y-%m-%dT%H:%M:%SZ; }
+      case "$url" in
+        */ri/pg/ripgrep) printf '{"vers": "%s", "yanked": %s, "pubtime": "%s"}\n' 9.0.0 false "$(ago 90)" 10.0.0 false "$(ago 20)" \
+          10.1.0 true "$(ago 10)" 11.0.0-rc1 false "$(ago 9)" 11.0.0 false "$(ago 2)" ;;
+        */ju/st/just) printf '{"vers": "1.0.0", "yanked": false, "pubtime": "%s"}\n' "$(ago 1)" ;;
+        */tool/index.json) printf '{"items": [{"@id": "https://api.nuget.org/old"}, {"@id": "https://api.nuget.org/new"}]}' ;;
+        */new) printf '{"items": [{"catalogEntry": {"version": "2.0.0", "published": "%s"}}, {"catalogEntry": {"version": "2.1.0", "published": "%s"}}]}' \
+          "$(ago 30)" "$(ago 1)" ;;
+        *) return 22 ;;
+      esac
+    }
+    # shellcheck disable=SC2329
+    cargo() {
+      if [[ "$*" == "install --list" ]]; then
+        printf '%s\n' "ripgrep v9.0.0:" "    rg" "just v0.9.0:" "    just" "lost v1.0.0:" "    lost"
+      else
+        print -r -- "cargo $*" >>"$wait_dir/calls"
+      fi
+    }
+    # shellcheck disable=SC2329
+    dotnet() {
+      if [[ "$*" == "tool list --global" ]]; then
+        print -l "Package Id   Version   Commands" "-------------------------------" "tool         1.0.0     tool"
+      else
+        print -r -- "dotnet $*" >>"$wait_dir/calls"
+      fi
+    }
+    # shellcheck disable=SC2329
+    go() {
+      case "$*" in
+        *example.org/none*) return 1 ;;
+        *-versions*) print -r -- "example.org/m v1.0.0 v1.9.0 v1.10.0 v2.0.0-beta.1" ;;
+        *@v1.10.0) print -r -- "v1.10.0 $(( $(date +%s) - 86400 ))" ;;
+        *@v1.9.0) print -r -- "v1.9.0 $(( $(date +%s) - 20 * 86400 ))" ;;
+        *) return 1 ;;
+      esac
+    }
+    : >"$wait_dir/calls"
+    eval "$1"
+  )
+}
+wait_out="$(wait_run _cargo_update_packages)"
+if [[ "$(<"$wait_dir/calls")" == "cargo install --version 10.0.0 --locked ripgrep" ]] \
+  && [[ "$wait_out" == *"just stays at v0.9.0"* && "$wait_out" == *"Could not look up the versions of lost"* ]]; then
+  pass "with a wait on, cargo gets the newest version that is old enough, not yanked and not a pre-release"
+else
+  fail "cargo update with a wait: $(<"$wait_dir/calls") / $wait_out"
+fi
+wait_run _dotnet_update_tools >/dev/null
+if [[ "$(<"$wait_dir/calls")" == "dotnet tool update --global tool --version 2.0.0" ]]; then
+  pass "with a wait on, a .NET tool gets the newest version that is old enough"
+else
+  fail "dotnet tool update with a wait: $(<"$wait_dir/calls")"
+fi
+if [[ "$(wait_run '_wait_go_version example.org/m 7')" == v1.9.0 && -z "$(wait_run '_wait_go_version example.org/m 60')" ]] \
+  && ! wait_run '_wait_go_version example.org/none 7'; then
+  pass "with a wait on, a Go tool gets the newest version whose commit is old enough"
+else
+  fail "Go version with a wait: $(wait_run '_wait_go_version example.org/m 7')"
+fi
+# uv's settings file cannot reach `uv tool` and uvx, so ~/.zshrc gives those two the wait, and nothing else.
+mkdir -p "$wait_dir/bin" "$wait_dir/home/.local/share/macsmith"
+cp "$wait_dir/data/package-wait-days" "$wait_dir/home/.local/share/macsmith/"
+stand_in "$wait_dir/bin/uv" <<'SH'
+echo "$1:${UV_EXCLUDE_NEWER:-}"
+SH
+cp "$wait_dir/bin/uv" "$wait_dir/bin/uvx"
+awk '/^# PACKAGE WAIT/ { copy=1 } /^# Swiftly/ { copy=0 } copy' "$repo_root/zsh.sh" >"$wait_dir/uv.zsh"
+uv_out="$(HOME="$wait_dir/home" PATH="$wait_dir/bin:/usr/bin:/bin" zsh -fc "source '$wait_dir/uv.zsh'; uvx a; uv tool; uv pip; UV_EXCLUDE_NEWER=false uvx b" | tr '\n' ' ')"
+if [[ "$uv_out" == "a:7 days tool:7 days pip: b:false " ]]; then
+  pass "zshrc passes the wait on to uvx and uv tool, and lets the user skip it"
+else
+  fail "uv with a wait: $uv_out"
+fi
+
+rm "$wait_dir/data/package-wait-days"
+wait_run '_cargo_update_packages; _dotnet_update_tools' >/dev/null
+if [[ "$(<"$wait_dir/calls")" == $'cargo install ripgrep\ncargo install just\ncargo install lost\ndotnet tool update --global --all' ]]; then
+  pass "without a wait, cargo and .NET tools are updated as before"
+else
+  fail "updates without a wait: $(<"$wait_dir/calls")"
+fi
+
+# Homebrew would stay on brew-cooldown's last list for good if the program went away while the delay is on.
+gone_home="$tmp_root/uninstall-cooldown"
+mkdir -p "$gone_home/.local/bin"
+stand_in "$gone_home/.local/bin/macsmith-harden" <<<'exit 0'
+stand_in "$gone_home/.local/bin/brew-cooldown" <<'SH'
+[ "$1" = status ] && echo "On, 7 days" || echo "$1" >>"$HOME/cooldown-calls"
+exit "${COOLDOWN_RC:-0}"
+SH
+COOLDOWN_RC=1 HOME="$gone_home" NO_COLOR=1 bash "$repo_root/scripts/uninstall-macsmith.sh" --yes >/dev/null 2>&1
+gone_rc=$?
+gone_kept=no; [[ ! -x "$gone_home/.local/bin/brew-cooldown" ]] || gone_kept=yes
+HOME="$gone_home" NO_COLOR=1 bash "$repo_root/scripts/uninstall-macsmith.sh" --yes >/dev/null 2>&1
+if [[ $gone_rc -ne 0 && $gone_kept == yes && "$(<"$gone_home/cooldown-calls")" == $'off\noff' && -z "$(ls "$gone_home/.local/bin")" ]]; then
+  pass "uninstall turns brew-cooldown off before removing it, and keeps it when that fails"
+else
+  fail "uninstall with brew-cooldown on (rc=$gone_rc kept=$gone_kept left=$(ls "$gone_home/.local/bin" | tr '\n' ' '))"
 fi
 
 if [[ $failures -ne 0 ]]; then

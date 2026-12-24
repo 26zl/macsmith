@@ -1027,6 +1027,80 @@ _swiftly_prune_superseded() {
 
 # GO HELPERS
 
+# PACKAGE WAIT
+# `macsmith harden on packages` saves how many days a version must have been out before we take it. npm, pipx and gem
+# get that from their own settings. `cargo install`, `go install` and `dotnet tool` have no such setting, so the version
+# is picked here: _wait_crate_version, _wait_dotnet_version and _wait_go_version take a name and the number of days, print
+# nothing when no version is old enough, and fail when the lookup did.
+_wait_days() {
+  local days=""
+  [[ -r "$DATA_DIR/package-wait-days" ]] && days="$(<"$DATA_DIR/package-wait-days")"
+  if [[ "$days" =~ ^[1-9][0-9]*$ ]]; then echo "$days"; fi
+}
+
+# Is version $1 newer than version $2?
+_is_newer() {
+  [[ "$1" != "$2" && "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1)" == "$1" ]]
+}
+
+# Reads a registry's answer (kind $1: cargo or dotnet) and prints the highest stable version at least $2 days old.
+_wait_pick() {
+  /usr/bin/python3 -I -c '
+import datetime, json, sys
+kind, days = sys.argv[1], int(sys.argv[2])
+limit = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S")
+if kind == "cargo":
+    rows = [(r["vers"], r.get("pubtime"), not r["yanked"]) for r in map(json.loads, sys.stdin)]
+else:
+    page = json.load(sys.stdin)
+    if "catalogEntry" not in page["items"][0]:
+        page = page["items"][-1]
+    if "items" not in page:  # a long history is split up; the caller gets this page next
+        sys.exit(print(page["@id"]))
+    rows = [(e["version"], e["published"], e.get("listed", True)) for e in (i["catalogEntry"] for i in page["items"])]
+old = [version for version, date, live in rows if live and date and date[:19] <= limit and "-" not in version]
+print(max(old, key=lambda version: [int(n) for n in version.split("+")[0].split(".")]) if old else "")
+' "$1" "$2"
+}
+
+_wait_crate_version() {
+  setopt local_options pipe_fail
+  local name="${1:l}" dir=""
+  case ${#name} in
+    1|2) dir="${#name}" ;;
+    3)   dir="3/${name:0:1}" ;;
+    *)   dir="${name:0:2}/${name:2:2}" ;;
+  esac
+  _curl_safe -s --max-time 30 "https://index.crates.io/$dir/$name" 2>/dev/null | _wait_pick cargo "$2" 2>/dev/null
+}
+
+_wait_dotnet_version() {
+  setopt local_options pipe_fail
+  local id="${1:l}" found=""
+  found="$(_curl_safe -s --compressed --max-time 30 "https://api.nuget.org/v3/registration5-gz-semver2/$id/index.json" 2>/dev/null \
+    | _wait_pick dotnet "$2" 2>/dev/null)" || return 1
+  if [[ "$found" == https://api.nuget.org/* ]]; then
+    found="$(_curl_safe -s --compressed --max-time 30 "$found" 2>/dev/null | _wait_pick dotnet "$2" 2>/dev/null)" || return 1
+  fi
+  echo "$found"
+}
+
+# Go has no date for when a version came out, only the commit's, and that one is set by whoever made the commit.
+_wait_go_version() {
+  local limit=$(( $(date +%s) - $2 * 86400 )) versions="" version="" info="" rc=1
+  versions="$(_timeout 60 go list -m -versions "$1" 2>/dev/null | tr ' ' '\n' | sed 1d | grep -v -- - | sort -rV | head -n 20)"
+  while IFS= read -r version; do
+    [[ -n "$version" ]] || continue
+    info="$(_timeout 60 go list -m -f '{{.Version}} {{.Time.Unix}}' "$1@$version" 2>/dev/null </dev/null)" || continue
+    rc=0
+    if (( ${info#* } <= limit )); then
+      echo "${info% *}"
+      return 0
+    fi
+  done <<< "$versions"$'\n'"latest"
+  return $rc
+}
+
 _go_update_toolchain() {
   command -v go >/dev/null 2>&1 || return 1
   
@@ -1154,6 +1228,7 @@ _go_update_toolchain() {
     local tools_failed=0
     local tools_skipped=0
     local tools_current=0
+    local days="$(_wait_days)" want="latest"
     
     # Find all binaries in Go bin directories
     for bin_dir in "${go_bin_dirs[@]}"; do
@@ -1191,6 +1266,19 @@ _go_update_toolchain() {
           ((tools_found++))
           echo "    Checking $tool_name ($mod_path)..."
 
+          if [[ -n "$days" ]]; then
+            if ! want="$(_wait_go_version "$mod_path" "$days")"; then
+              ((tools_failed++))
+              echo "      ${RED}WARNING:${NC} Could not look up the versions of $tool_name"
+              continue
+            fi
+            if [[ -z "$want" ]] || ! _is_newer "$want" "$mod_version"; then
+              ((tools_current++))
+              echo "      ${BLUE}INFO:${NC} $tool_name stays at ${mod_version:-?}; nothing newer is $days days old"
+              continue
+            fi
+          fi
+
           # The recorded main-package path is exact; the module-based guesses are fallbacks.
           local updated=false candidate=""
           local -aU install_candidates
@@ -1198,7 +1286,7 @@ _go_update_toolchain() {
           [[ -n "$pkg_path" ]] && install_candidates+=("$pkg_path")
           install_candidates+=("$mod_path" "${mod_path}/cmd/${tool_name}" "${mod_path}/${tool_name}")
           for candidate in "${install_candidates[@]}"; do
-            if _timeout 300 go install "${candidate}@latest" 2>/dev/null; then
+            if _timeout 300 go install "${candidate}@${want}" 2>/dev/null; then
               updated=true
               break
             fi
@@ -1263,7 +1351,7 @@ _cargo_update_packages() {
   
   # Only crates.io installs: git/path/alternate-registry entries carry "(source)" in the header
   # and `cargo install <name>` would replace them with the crates.io crate of that name.
-  local installed_packages=$(cargo install --list 2>/dev/null | grep -E '^[a-z][^(]*:$' | awk '{print $1}')
+  local installed_packages=$(cargo install --list 2>/dev/null | grep -E '^[a-z][^(]*:$' | tr -d ':')
   
   if [[ -z "$installed_packages" ]]; then
     echo "  ${BLUE}INFO:${NC} No globally installed cargo packages found"
@@ -1278,11 +1366,27 @@ _cargo_update_packages() {
   echo "  Found $total globally installed packages"
 
   # Classify Cargo output because unchanged packages also exit successfully.
-  local _cargo_out
-  while IFS= read -r package; do
+  local _cargo_out package="" installed="" want="" days="$(_wait_days)"
+  local -a install_args
+  while read -r package installed; do
     [[ -z "$package" ]] && continue
+    install_args=("$package")
+    if [[ -n "$days" ]]; then
+      if ! want="$(_wait_crate_version "$package" "$days")"; then
+        ((failed++))
+        echo "  ${RED}WARNING:${NC} Could not look up the versions of $package"
+        continue
+      fi
+      if [[ -z "$want" ]] || ! _is_newer "$want" "${installed#v}"; then
+        ((skipped++))
+        echo "  $package stays at $installed; nothing newer is $days days old"
+        continue
+      fi
+      # --locked: without it the crate's own dependencies would be today's.
+      install_args=(--version "$want" --locked "$package")
+    fi
     echo "  Upgrading $package..."
-    if _cargo_out="$(_timeout 300 cargo install "$package" 2>&1)"; then
+    if _cargo_out="$(_timeout 300 cargo install "${install_args[@]}" 2>&1)"; then
       if echo "$_cargo_out" | grep -qiE 'already installed|^[[:space:]]*Ignored '; then
         ((skipped++))
       else
@@ -1301,6 +1405,24 @@ _cargo_update_packages() {
     echo "  PARTIAL: $updated updated, $skipped already current, $failed failed"
     return 1
   fi
+}
+
+_dotnet_update_tools() {
+  local days="$(_wait_days)" id="" installed="" rest="" want="" rc=0
+  if [[ -z "$days" ]]; then
+    dotnet tool update --global --all
+    return $?
+  fi
+  while read -r id installed rest; do
+    [[ "$installed" == [0-9]* ]] || continue # the table's header
+    if ! want="$(_wait_dotnet_version "$id" "$days")"; then
+      echo "Could not look up the versions of $id"
+      rc=1
+    elif [[ -n "$want" ]] && _is_newer "$want" "$installed"; then
+      dotnet tool update --global "$id" --version "$want" </dev/null || rc=1
+    fi
+  done < <(dotnet tool list --global)
+  return $rc
 }
 
 # UPDATE
@@ -1504,7 +1626,7 @@ _update_impl() {
       echo "${GREEN}[.NET]${NC} workload update + global tools update"
       local dotnet_rc=0
       dotnet workload update || dotnet_rc=$?
-      dotnet tool update -g --all 2>/dev/null || dotnet_rc=$((dotnet_rc | $?))
+      _dotnet_update_tools 2>/dev/null || dotnet_rc=$((dotnet_rc | $?))
       return $dotnet_rc
       ;;
     nix)
@@ -2868,7 +2990,7 @@ except Exception:
       echo "    Found $tool_count global .NET tool(s), updating..."
       local tool_update_output=""
       local tool_update_exit_code=0
-      tool_update_output="$(dotnet tool update --global --all 2>&1)" || tool_update_exit_code=$?
+      tool_update_output="$(_dotnet_update_tools 2>&1)" || tool_update_exit_code=$?
 
       if [[ $tool_update_exit_code -eq 0 ]]; then
         if echo "$tool_update_output" | grep -qiE "(Updated|Upgraded|Installed|Successfully)"; then
@@ -4754,6 +4876,16 @@ doctor() {
     echo "    Fix: recreate them in a venv or pipx, then delete \$HOME/Library/Python/$user_site_ver"
   done
 
+  # 11. brew-cooldown keeps Homebrew's package list behind; it must still move along
+  local cooldown_live="$HOME/.local/share/brew-cooldown/live" list_age=0
+  if [[ -r "$cooldown_live" ]]; then
+    list_age=$(( ($(date +%s) - $(<"$cooldown_live")) / 86400 ))
+    if (( list_age > 10 )); then
+      _doctor_warn "Homebrew's package list is $list_age days old: brew-cooldown has stopped fetching new ones"
+      echo "    Fix: brew-cooldown sync  (or brew-cooldown off)"
+    fi
+  fi
+
   echo ""
   if (( issues == 0 && warnings == 0 )); then
     echo "${GREEN}All checks passed.${NC}"
@@ -4773,7 +4905,7 @@ uninstall_profile() {
 Usage: macsmith uninstall-profile <name>
 
 Valid profiles:
-  power-user, crypto, netsec, devops, databases
+  power-user, crypto, netsec, security, devops, databases
 
 Uninstalls via 'brew uninstall'. Skips formulae that aren't installed.
 Does NOT touch your data (MySQL dumps, postgres clusters, Docker volumes, …).
@@ -4931,6 +5063,8 @@ _print_main_help() {
   echo "  dev-tools           - Re-run dev-tools.sh (add/remove language toolchains)"
   echo "  uninstall-profile X - Brew-uninstall a sysadmin profile's packages"
   echo "                        (try: macsmith uninstall-profile help)"
+  echo "  harden              - Security choices: a wait for new packages, limits for Claude Code, ..."
+  echo "                        (try: macsmith harden --help)"
   echo ""
   echo "Optional environment variables:"
   echo "  MACSMITH_FIX_RUBY_GEMS=0|disabled    Disable Ruby gem auto-fix (on by default)"
@@ -4992,6 +5126,15 @@ case "${1:-}" in
     ;;
   uninstall-profile)
     uninstall_profile "${@:2}"
+    ;;
+  harden)
+    if [[ -x "$HOME/.local/bin/macsmith-harden" ]]; then
+      "$HOME/.local/bin/macsmith-harden" "${@:2}"
+    else
+      echo "${RED}❌ macsmith-harden not found${NC}"
+      echo "  Run 'upgrade' first to download scripts."
+      exit 1
+    fi
     ;;
   help|-h|--help|"")
     _print_main_help
