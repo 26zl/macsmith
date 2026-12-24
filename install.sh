@@ -4,6 +4,20 @@
 
 set +e  # Allow optional components to fail (will be set per function)
 
+case "${1:-}" in
+  "") ;;
+  -h|--help)
+    echo "Usage: ./install.sh"
+    echo "Installs Homebrew, the zsh setup and the macsmith command. Takes no arguments."
+    echo "Environment variables are listed in the README."
+    exit 0
+    ;;
+  *)
+    echo "Unknown argument: $1 (install.sh takes none; see --help)" >&2
+    exit 2
+    ;;
+esac
+
 # Concurrent-run protection + interrupt handling.
 # Track atomic-write temporary files for cleanup.
 if [[ -z "${HOME:-}" ]]; then
@@ -115,6 +129,33 @@ _atomic_copy() {
   fi
   mv -f "$tmp" "$dst" || { rm -f "$tmp" 2>/dev/null; return 1; }
   return 0
+}
+
+# Print the file a dotfile really lives in, so a symlinked dotfile stays a
+# symlink and the content is written to its target. Fails, changing nothing,
+# when the link is dangling or the target cannot be replaced.
+_resolve_dotfile() {
+  local p="$1" r
+  if [[ ! -L "$p" ]]; then
+    print -r -- "$p"
+    return 0
+  fi
+  r="${p:A}"
+  if [[ ! -f "$r" ]]; then
+    echo "ERROR: $p is a symlink to $r, which is not an existing file; leaving it unchanged" >&2
+    return 1
+  fi
+  if [[ ! -w "$r" || ! -w "${r:h}" ]]; then
+    echo "ERROR: $p points to $r, which cannot be written; leaving it unchanged" >&2
+    return 1
+  fi
+  print -r -- "$r"
+}
+
+_atomic_write_dotfile() {
+  local real
+  real="$(_resolve_dotfile "$1")" || return 1
+  _atomic_write "$real" "${2:-}"
 }
 
 # Atomic write from stdin: content goes to tempfile, then renamed into place.
@@ -355,6 +396,66 @@ HOMEBREW_PREFIX="$(_detect_brew_prefix)"
 # Marker file is created at the end of a successful install.
 # Presence = we've installed here before; absence = fresh machine.
 INSTALL_STATE_FILE="$DATA_DIR/.install-state"
+
+# Split a .zshrc into complete top-level statements and sort the alias/export ones into
+# harvestable, secret-shaped (kept only in the backup) and unparseable. Statements inside
+# functions or other blocks are never harvested. Sets _HARVEST_SENSITIVE_COUNT and
+# _HARVEST_UNPARSED_COUNT.
+# shellcheck disable=SC2296  # zsh parameter expansion flags
+_harvest_statements() {
+  local src="$1" out="$2" sens="$3" unparsed="$4"
+  : > "$out"; : > "$sens"; : > "$unparsed"
+  _HARVEST_SENSITIVE_COUNT=0
+  _HARVEST_UNPARSED_COUNT=0
+  local skip_export_re='^[[:space:]]*export[[:space:]]+(ZSH|ZSH_THEME|plugins|PATH|NVM_DIR|PYENV_ROOT|GEM_HOME|GEM_PATH|PIPX_DEFAULT_PYTHON|HOMEBREW_PREFIX)='
+  local skip_alias_re="^[[:space:]]*alias[[:space:]]+(ls|myip|flushdns|reloadzsh|reload|change|mysqlstart|mysqlstop|mysqlstatus|mysqlrestart|mysqlconnect|update|verify|versions|upgrade|sys-install|dev-tools|doctor|uninstall-profile|uninstall-nix|uninstall-macsmith|setup-github|gst|gd|gds|gp|gpl|gf|gb|gco|gcb|gcm|gca|glog)="
+  local sensitive_re='(^|[[:space:]])[A-Za-z0-9_]*(TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|API[_-]?KEY|APIKEY|PRIVATE[_-]?KEY|PRIVATE[_-]?TOKEN|ACCESS[_-]?KEY|SECRET[_-]?KEY|SSH[_-]?KEY|GPG[_-]?KEY|SIGNING[_-]?KEY|ENCRYPTION[_-]?KEY|SESSION[_-]?KEY|BEARER|CREDENTIAL)[A-Za-z0-9_]*='
+  local key_re='(^|[[:space:]])[A-Za-z0-9_]*KEY='
+  local benign_key_re='(^|[[:space:]])(HOTKEY|HOT_KEY|PATH_KEY|MONKEY|DONKEY|TURKEY|JOCKEY|LACKEY|WHISKEY|LOWKEY|LOW_KEY)='
+  local start_re='^[[:space:]]*(alias|export)[[:space:]]'
+  local -a lines
+  lines=("${(@f)$(< "$src")}")
+  local n=${#lines} i=1 j stmt first done_stmt
+  while (( i <= n )); do
+    first="${lines[i]}"
+    if [[ -z "${first//[[:space:]]/}" || "$first" == [[:space:]]#'#'* ]]; then
+      (( i++ )); continue
+    fi
+    stmt="$first"; j=$i; done_stmt=false
+    while (( j - i < 200 )); do
+      if [[ "$stmt" != *\\ ]] && print -r -- "$stmt" | zsh -n 2>/dev/null; then
+        done_stmt=true; break
+      fi
+      (( j >= n )) && break
+      (( j++ ))
+      stmt+=$'\n'"${lines[j]}"
+    done
+    if [[ "$done_stmt" != true ]]; then
+      if [[ "$first" =~ $start_re ]]; then
+        print -r -- "${(F)lines[i,n]}" >> "$unparsed"
+        (( _HARVEST_UNPARSED_COUNT++ ))
+        break
+      fi
+      (( i++ )); continue
+    fi
+    i=$(( j + 1 ))
+    [[ "$first" =~ $start_re ]] || continue
+    [[ "$first" =~ $skip_export_re || "$first" =~ $skip_alias_re ]] && continue
+    if print -r -- "$stmt" | grep -iE "$sensitive_re" >/dev/null 2>&1 \
+      || { print -r -- "$stmt" | grep -iE "$key_re" 2>/dev/null | grep -ivE "$benign_key_re" >/dev/null 2>&1; }; then
+      print -r -- "$stmt" >> "$sens"
+      (( _HARVEST_SENSITIVE_COUNT++ ))
+    else
+      print -r -- "$stmt" >> "$out"
+    fi
+  done
+  if [[ -s "$out" ]] && ! zsh -n "$out" 2>/dev/null; then
+    cat "$out" >> "$unparsed"
+    : > "$out"
+    (( _HARVEST_UNPARSED_COUNT++ ))
+  fi
+  return 0
+}
 
 _is_fresh_install() {
   [[ ! -f "$INSTALL_STATE_FILE" ]]
@@ -688,10 +789,13 @@ install_macports() {
         echo "  Checking Xcode license agreement..."
         if ! sudo xcodebuild -license check >/dev/null 2>&1; then
           echo "  ${YELLOW}⚠️  Xcode license agreement required${NC}"
-          echo "  ${BLUE}INFO:${NC} You may be prompted to accept the license"
-          sudo xcodebuild -license accept 2>/dev/null || {
-            echo "  ${YELLOW}⚠️  License acceptance may require manual confirmation${NC}"
-          }
+          if _ask_user "  Accept the Xcode license agreement now (sudo xcodebuild -license accept)?" "N"; then
+            sudo xcodebuild -license accept 2>/dev/null || {
+              echo "  ${YELLOW}⚠️  License acceptance may require manual confirmation${NC}"
+            }
+          else
+            echo "  ${BLUE}INFO:${NC} Not accepted; read and accept it yourself with: sudo xcodebuild -license"
+          fi
         fi
       fi
       
@@ -701,7 +805,8 @@ install_macports() {
 
       local macports_tarball="MacPorts-${macports_version}.tar.bz2"
       local macports_url="https://distfiles.macports.org/MacPorts/${macports_tarball}"
-      local temp_dir=$(mktemp -d)
+      local temp_dir=""
+      temp_dir="$(mktemp -d)" || { echo "  ${RED}❌ Could not create a temporary directory${NC}"; return 1; }
       local original_dir="$(pwd)"  # Save original directory safely
       
       echo "  Installing MacPorts ${macports_version} from source..."
@@ -1106,6 +1211,7 @@ setup_zprofile_path_cleanup() {
   echo "  ${BLUE}INFO:${NC} This ensures Homebrew and other tools are available in all shell sessions"
   
   local zprofile_file="$HOME/.zprofile"
+  _resolve_dotfile "$zprofile_file" >/dev/null || return 1
   local zprofile_start_re='^# =+ FINAL PATH CLEANUP \(FOR \.ZPROFILE\) =+$'
   local zprofile_end_re='^# End macsmith managed block$'
 
@@ -1131,20 +1237,28 @@ setup_zprofile_path_cleanup() {
       return 1
     fi
     echo "  ${BLUE}INFO:${NC} Backed up existing .zprofile to $zprofile_backup"
+    _rotate_zprofile_backups
     if [[ "$zprofile_has_managed" == true ]]; then
       # Strip the existing block, matching the full marker lines with anchored
       # regexes so a stray copy of the marker text elsewhere can't misfire.
-      zprofile_existing="$(awk '
+      # LC_ALL=C: BSD awk aborts on invalid UTF-8 and would truncate the output.
+      if ! zprofile_existing="$(LC_ALL=C awk '
         /^# =+ FINAL PATH CLEANUP \(FOR \.ZPROFILE\) =+$/ { skip = 1; next }
         skip && /^# End macsmith managed block$/ { skip = 0; next }
         !skip { print }
-      ' "$zprofile_file")"
+      ' "$zprofile_file")"; then
+        echo "${RED}❌ Could not read $zprofile_file; refusing to modify it${NC}" >&2
+        return 1
+      fi
     elif [[ "$zprofile_has_legacy" == true ]]; then
       # Preserve content before a legacy final block (anchored start marker).
-      zprofile_existing="$(awk '
+      if ! zprofile_existing="$(LC_ALL=C awk '
         /^# =+ FINAL PATH CLEANUP \(FOR \.ZPROFILE\) =+$/ { exit }
         { print }
-      ' "$zprofile_file")"
+      ' "$zprofile_file")"; then
+        echo "${RED}❌ Could not read $zprofile_file; refusing to modify it${NC}" >&2
+        return 1
+      fi
       echo "  ${BLUE}INFO:${NC} Removed legacy unmanaged tail from .zprofile backup copy"
     else
       zprofile_existing="$(cat "$zprofile_file")"
@@ -1229,7 +1343,7 @@ fi
 ZPROFILE_EOF
 )"
 
-  if ! printf '%s\n%s\n' "$zprofile_existing" "$zprofile_block" | _atomic_write "$zprofile_file"; then
+  if ! printf '%s\n%s\n' "$zprofile_existing" "$zprofile_block" | _atomic_write_dotfile "$zprofile_file"; then
     echo "${RED}❌ Failed to write ~/.zprofile${NC}"
     return 1
   fi
@@ -1481,6 +1595,26 @@ install_sysadmin_tools() {
   (( sysadmin_failures == 0 ))
 }
 
+# Keep the newest .zprofile backups plus the oldest one without a macsmith block.
+_rotate_zprofile_backups() {
+  local all f oldest_unmanaged="" keep_set
+  all="$(ls -1 "$HOME"/.zprofile.backup.* 2>/dev/null | sort)"
+  [[ -z "$all" ]] && return 0
+  while IFS= read -r f; do
+    [[ -z "$f" ]] && continue
+    if ! grep -q 'FINAL PATH CLEANUP (FOR .ZPROFILE)' "$f" 2>/dev/null; then
+      oldest_unmanaged="$f"
+      break
+    fi
+  done <<<"$all"
+  keep_set="$(printf '%s\n' "$all" | tail -n 5)"
+  while IFS= read -r f; do
+    [[ -z "$f" || "$f" == "$oldest_unmanaged" ]] && continue
+    printf '%s\n' "$keep_set" | grep -qxF -- "$f" && continue
+    rm -f -- "$f" 2>/dev/null || true
+  done <<<"$all"
+}
+
 # Keep recent .zshrc backups plus the oldest non-macsmith backup.
 _rotate_zshrc_backups() {
   local keep_recent=5
@@ -1541,10 +1675,15 @@ install_zsh_config() {
     exit 1
   fi
 
+  _resolve_dotfile "$HOME/.zshrc" >/dev/null || return 1
+
   if [[ -f "$HOME/.zshrc" ]]; then
     # Extract user customizations added after our managed config
     if grep -q "# USER CUSTOMIZATIONS" "$HOME/.zshrc" 2>/dev/null; then
-      user_customizations="$(sed -n '/^# USER CUSTOMIZATIONS/,$ p' "$HOME/.zshrc")"
+      if ! user_customizations="$(LC_ALL=C sed -n '/^# USER CUSTOMIZATIONS/,$ p' "$HOME/.zshrc")"; then
+        echo "${RED}❌ Could not read your USER CUSTOMIZATIONS from ~/.zshrc; refusing to replace it${NC}" >&2
+        return 1
+      fi
     fi
 
     echo "${YELLOW}📦 Backing up existing .zshrc to $zshrc_backup...${NC}"
@@ -1573,35 +1712,10 @@ install_zsh_config() {
       harvest_sensitive="$(mktemp)" 2>/dev/null || harvest_sensitive="$harvest_tmp_dir/zshrc-harvest-sensitive-$$"
       TMP_FILES+=("$harvest_tmp" "$harvest_sensitive")
 
-      # Collect user aliases and exports while excluding managed lines.
-      # shellcheck disable=SC2016
       local harvest_all
-      harvest_all="$(mktemp)" 2>/dev/null || harvest_all="$harvest_tmp_dir/zshrc-harvest-all-$$"
+      harvest_all="$(mktemp)" 2>/dev/null || harvest_all="$harvest_tmp_dir/zshrc-harvest-unparsed-$$"
       TMP_FILES+=("$harvest_all")
-      grep -E '^[[:space:]]*(alias |export )' "$HOME/.zshrc" 2>/dev/null \
-        | grep -vE '^[[:space:]]*export (ZSH|ZSH_THEME|plugins|PATH|NVM_DIR|PYENV_ROOT|GEM_HOME|GEM_PATH|PIPX_DEFAULT_PYTHON|HOMEBREW_PREFIX)=' \
-        | grep -vE "alias (ls|myip|flushdns|reloadzsh|reload|change|mysqlstart|mysqlstop|mysqlstatus|mysqlrestart|mysqlconnect|update|verify|versions|upgrade|sys-install|dev-tools|doctor|uninstall-profile|uninstall-nix|uninstall-macsmith|setup-github|gst|gd|gds|gp|gpl|gf|gb|gco|gcb|gcm|gca|glog)=" \
-        > "$harvest_all" 2>/dev/null || true
-
-      # Separate secret-shaped exports so they remain only in the backup.
-      if [[ -s "$harvest_all" ]]; then
-        # Match secret assignments anywhere on a line with BSD-compatible character classes.
-        local sensitive_re='(^|[[:space:]])[A-Za-z0-9_]*(TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|API[_-]?KEY|APIKEY|PRIVATE[_-]?KEY|PRIVATE[_-]?TOKEN|ACCESS[_-]?KEY|SECRET[_-]?KEY|SSH[_-]?KEY|GPG[_-]?KEY|SIGNING[_-]?KEY|ENCRYPTION[_-]?KEY|SESSION[_-]?KEY|BEARER|CREDENTIAL)[A-Za-z0-9_]*='
-        # Treat KEY-suffixed names as sensitive except for the explicit benign list.
-        local key_re='(^|[[:space:]])[A-Za-z0-9_]*KEY='
-        local benign_key_re='(^|[[:space:]])(HOTKEY|HOT_KEY|PATH_KEY|MONKEY|DONKEY|TURKEY|JOCKEY|LACKEY|WHISKEY|LOWKEY|LOW_KEY)='
-        # Sensitive bucket = explicit patterns ∪ (KEY-suffixed names − benign).
-        {
-          grep -iE "$sensitive_re" "$harvest_all" 2>/dev/null
-          grep -iE "$key_re" "$harvest_all" 2>/dev/null | grep -ivE "$benign_key_re" 2>/dev/null
-        } | sort -u > "$harvest_sensitive" || true
-        # Harvestable = everything not in the sensitive bucket (whole-line match).
-        if [[ -s "$harvest_sensitive" ]]; then
-          grep -vxF -f "$harvest_sensitive" "$harvest_all" > "$harvest_tmp" 2>/dev/null || true
-        else
-          cp "$harvest_all" "$harvest_tmp" 2>/dev/null || true
-        fi
-      fi
+      _harvest_statements "$HOME/.zshrc" "$harvest_tmp" "$harvest_sensitive" "$harvest_all"
 
       if [[ -s "$harvest_tmp" ]]; then
         local zshrc_local="$HOME/.zshrc.local"
@@ -1620,12 +1734,15 @@ install_zsh_config() {
       fi
 
       if [[ -s "$harvest_sensitive" ]]; then
-        local skipped_count
-        skipped_count="$(wc -l < "$harvest_sensitive" | tr -d ' ')"
-        echo "  ${YELLOW}⚠️  $skipped_count secret-shaped export line(s) were NOT harvested${NC}"
+        echo "  ${YELLOW}⚠️  $_HARVEST_SENSITIVE_COUNT secret-shaped statement(s) were NOT harvested${NC}"
         echo "     (names matched TOKEN/SECRET/KEY/PASSWORD/CREDENTIAL/etc.)"
         echo "     They remain only in the backup: $zshrc_backup"
         echo "     Review and manually move them into a password manager or ~/.zshrc.local if needed."
+      fi
+
+      if [[ -s "$harvest_all" ]]; then
+        echo "  ${YELLOW}⚠️  $_HARVEST_UNPARSED_COUNT alias/export statement(s) could not be parsed safely and were NOT harvested${NC}"
+        echo "     They remain only in the backup: $zshrc_backup"
       fi
 
       rm -f "$harvest_tmp" "$harvest_sensitive" "$harvest_all" 2>/dev/null || true
@@ -1648,7 +1765,7 @@ install_zsh_config() {
 # Add your personal shell customizations below this line.
 # This section is preserved when install.sh re-runs."
   fi
-  if ! printf '%s\n' "$zshrc_content" | _atomic_write "$HOME/.zshrc"; then
+  if ! printf '%s\n' "$zshrc_content" | _atomic_write_dotfile "$HOME/.zshrc"; then
     echo "${RED}❌ Failed to write ~/.zshrc${NC}"
     return 1
   fi

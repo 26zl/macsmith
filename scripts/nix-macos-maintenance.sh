@@ -95,12 +95,40 @@ _has_marker() {
     return 1
 }
 
+# Print the file a dotfile really lives in (bash 3.2 has no realpath), so a
+# symlinked dotfile stays a symlink. Fails when the link is dangling or the
+# target cannot be replaced.
+_resolve_real_file() {
+    local p="$1" hops=0 t
+    while [[ -L "$p" && $hops -lt 40 ]]; do
+        hops=$((hops + 1))
+        t="$(readlink "$p")" || return 1
+        case "$t" in
+            /*) p="$t" ;;
+            *) p="$(dirname "$p")/$t" ;;
+        esac
+    done
+    if [[ "$p" != "$1" ]]; then
+        if [[ -L "$p" || ! -f "$p" ]]; then
+            _log_warning "$1 is a symlink to $p, which is not an existing file; left unchanged."
+            return 1
+        fi
+        if [[ ! -w "$p" || ! -w "$(dirname "$p")" ]]; then
+            _log_warning "$1 points to $p, which cannot be written; left unchanged."
+            return 1
+        fi
+    fi
+    printf '%s\n' "$p"
+}
+
 # Remove marker block from file
 _remove_marker_block() {
     local file="$1"
     if [[ ! -f "$file" ]]; then
         return 0
     fi
+    local real_file
+    real_file="$(_resolve_real_file "$file")" || return 1
 
     # Leave files without a managed marker untouched.
     if ! _has_marker "$file"; then
@@ -121,9 +149,9 @@ _remove_marker_block() {
 
     # Create the temporary file beside the destination for an atomic rename.
     local temp_file orig_perms
-    temp_file=$(mktemp "${file}.XXXXXX")
+    temp_file=$(mktemp "${real_file}.XXXXXX")
     # Preserve original file permissions
-    orig_perms=$(stat -f '%Lp' "$file" 2>/dev/null || stat -c '%a' "$file" 2>/dev/null || echo "644")
+    orig_perms=$(stat -f '%Lp' "$real_file" 2>/dev/null || stat -c '%a' "$real_file" 2>/dev/null || echo "644")
 
     # Remove a complete marker block and reject an unmatched start marker.
     if ! awk -v start="$NIX_MARKER_START" -v end="$NIX_MARKER_END" '
@@ -137,12 +165,12 @@ _remove_marker_block() {
         return 1
     fi
 
-    if ! mv "$temp_file" "$file"; then
+    if ! mv "$temp_file" "$real_file"; then
         rm -f "$temp_file" 2>/dev/null || true
         _log_warning "Could not replace $file; left unchanged."
         return 1
     fi
-    chmod "$orig_perms" "$file" 2>/dev/null || true
+    chmod "$orig_perms" "$real_file" 2>/dev/null || true
 }
 
 # Add Nix hook to .zprofile
@@ -164,7 +192,9 @@ EOF
 )
     
     # Append to .zprofile if it doesn't exist or doesn't have marker
-    if [[ ! -f "$ZPROFILE" ]] || ! _has_marker "$ZPROFILE"; then
+    if [[ -L "$ZPROFILE" || ! -f "$ZPROFILE" ]] || ! _has_marker "$ZPROFILE"; then
+        local real_zprofile
+        real_zprofile="$(_resolve_real_file "$ZPROFILE")" || return 1
         # Back up and atomically replace the file instead of appending in place.
         if [[ -f "$ZPROFILE" ]]; then
             if ! cp "$ZPROFILE" "$ZPROFILE.macsmith-bak.$(date +%Y%m%d%H%M%S)" 2>/dev/null; then
@@ -179,8 +209,8 @@ EOF
         fi
 
         local temp_file orig_perms
-        temp_file=$(mktemp "${ZPROFILE}.XXXXXX")
-        orig_perms=$(stat -f '%Lp' "$ZPROFILE" 2>/dev/null || stat -c '%a' "$ZPROFILE" 2>/dev/null || echo "644")
+        temp_file=$(mktemp "${real_zprofile}.XXXXXX")
+        orig_perms=$(stat -f '%Lp' "$real_zprofile" 2>/dev/null || stat -c '%a' "$real_zprofile" 2>/dev/null || echo "644")
 
         if [[ -s "$ZPROFILE" ]]; then
             cat "$ZPROFILE" > "$temp_file"
@@ -189,8 +219,12 @@ EOF
         fi
         printf '%s\n' "$hook_content" >> "$temp_file"
 
-        mv "$temp_file" "$ZPROFILE"
-        chmod "$orig_perms" "$ZPROFILE" 2>/dev/null || true
+        if ! mv "$temp_file" "$real_zprofile"; then
+            rm -f "$temp_file" 2>/dev/null || true
+            _log_warning "Could not replace $ZPROFILE; left unchanged."
+            return 1
+        fi
+        chmod "$orig_perms" "$real_zprofile" 2>/dev/null || true
         _log_success "Added Nix hook to $ZPROFILE"
         return 0
     else
@@ -400,7 +434,7 @@ cmd_preview_nix_upgrade() {
     echo ""
     
     local upgrade_output
-    upgrade_output=$(sudo -H nix upgrade-nix --dry-run --profile /nix/var/nix/profiles/default 2>&1) || {
+    upgrade_output=$(sudo -H /nix/var/nix/profiles/default/bin/nix upgrade-nix --dry-run --profile /nix/var/nix/profiles/default 2>&1) || {
         _log_error "Failed to run upgrade check"
         echo "$upgrade_output"
         return 1
@@ -495,7 +529,7 @@ cmd_update() {
             _log_info "Run: ./scripts/nix-macos-maintenance.sh preview-nix-upgrade"
         else
             local upgrade_preview target_version
-            upgrade_preview=$(sudo -n nix upgrade-nix --dry-run --profile /nix/var/nix/profiles/default 2>&1 || echo "")
+            upgrade_preview=$(sudo -n /nix/var/nix/profiles/default/bin/nix upgrade-nix --dry-run --profile /nix/var/nix/profiles/default 2>&1 || echo "")
             target_version=$(_parse_nix_upgrade_target "$upgrade_preview")
 
             if [[ -z "$target_version" || "$target_version" == "$current_nix_version" ]]; then
@@ -555,7 +589,7 @@ cmd_cleanup() {
     _log_info "Running nix store optimise..."
     if nix store optimise 2>/dev/null; then
         _log_success "Store optimisation completed"
-    elif sudo nix store optimise 2>/dev/null; then
+    elif sudo /nix/var/nix/profiles/default/bin/nix store optimise 2>/dev/null; then
         _log_success "Store optimisation completed (via sudo)"
     else
         _log_warning "Store optimisation failed"

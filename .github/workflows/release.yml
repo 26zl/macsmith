@@ -282,15 +282,14 @@ jobs:
           # Create checksum
           sha256sum "${PACKAGE_NAME}.zip" > "${PACKAGE_NAME}.zip.sha256"
           
-          # Set outputs
-          echo "zip_file=${PACKAGE_NAME}.zip" >> "$GITHUB_OUTPUT"
-          echo "checksum_file=${PACKAGE_NAME}.zip.sha256" >> "$GITHUB_OUTPUT"
-          
-          # Read checksum content for release notes
           CHECKSUM_CONTENT=$(cat "${PACKAGE_NAME}.zip.sha256")
-          echo "checksum_content<<EOF" >> "$GITHUB_OUTPUT"
-          echo "$CHECKSUM_CONTENT" >> "$GITHUB_OUTPUT"
-          echo "EOF" >> "$GITHUB_OUTPUT"
+          {
+            echo "zip_file=${PACKAGE_NAME}.zip"
+            echo "checksum_file=${PACKAGE_NAME}.zip.sha256"
+            echo "checksum_content<<EOF"
+            echo "$CHECKSUM_CONTENT"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Smoke-test release artifact
         env:
@@ -319,7 +318,8 @@ jobs:
           zsh -n "$smoke_dir"/{install.sh,dev-tools.sh,bootstrap.sh,zsh.sh,macsmith.sh}
           bash -n "$smoke_dir"/scripts/*.sh
 
-          if unzip -Z1 "$ZIP_FILE" | grep -Eq '^(\.git|\.github|\.vscode|tests/|background/|quick-test\.sh|CLAUDE\.md)'; then
+          zip_listing="$(unzip -Z1 "$ZIP_FILE")"
+          if grep -Eq '^(\.git|\.github|\.vscode|tests/|background/|quick-test\.sh|CLAUDE\.md)' <<<"$zip_listing"; then
             echo "Development-only files leaked into release artifact" >&2
             exit 1
           fi

@@ -102,6 +102,7 @@ chmod 600 "$mode_target"
 (
   typeset -ga _UPGRADE_TMP_FILES=()
   eval "$atomic_source"
+  eval "$(extract_function "$repo_root/macsmith.sh" _resolve_dotfile)"
   print -r -- new | _atomic_write_preserving_mode "$mode_target"
 )
 mode="$(stat -f '%Lp' "$mode_target" 2>/dev/null || print unknown)"
@@ -601,6 +602,401 @@ if grep -Eq '\$\(compaudit[^)]*2>&1' "$repo_root/macsmith.sh"; then
   fail "update feeds compaudit's stderr header to chmod"
 else
   pass "update passes only the paths compaudit lists to chmod"
+fi
+
+latin_home="$tmp_root/latin1-home"
+mkdir -p "$latin_home"
+latin_zprofile() {
+  printf 'export KEEP_TOP=1\n# caf\xe9 \xe6\xf8\xe5\n'
+  print -r -- '# ==================== FINAL PATH CLEANUP (FOR .ZPROFILE) ===================='
+  # shellcheck disable=SC2016
+  print -r -- 'export PATH="$HOME/.local/bin:$PATH"'
+  print -r -- '# End macsmith managed block'
+  print -r -- 'export KEEP_BOTTOM=1'
+}
+latin_zprofile >"$latin_home/.zprofile"
+LC_ALL=en_US.UTF-8 HOME="$latin_home" NO_COLOR=1 \
+  bash "$repo_root/scripts/uninstall-macsmith.sh" --yes >"$tmp_root/latin1-uninstall.out" 2>&1
+if grep -q '^export KEEP_TOP=1$' "$latin_home/.zprofile" \
+  && grep -q '^export KEEP_BOTTOM=1$' "$latin_home/.zprofile" \
+  && ! grep -q 'FINAL PATH CLEANUP' "$latin_home/.zprofile" \
+  && [[ -z "$(print -rl -- "$latin_home"/.zprofile.macsmith.*(N))" ]]; then
+  pass "uninstall keeps a non-UTF-8 zprofile intact in a UTF-8 locale"
+else
+  fail "uninstall truncated or left temp files for a non-UTF-8 zprofile"
+fi
+
+refresh_home="$tmp_root/latin1-refresh"
+mkdir -p "$refresh_home"
+latin_zprofile >"$refresh_home/.zprofile"
+(
+  export HOME="$refresh_home" LC_ALL=en_US.UTF-8
+  YELLOW="" NC="" RED="" GREEN="" BLUE=""
+  typeset -ga _UPGRADE_TMP_FILES=()
+  eval "$(extract_function "$repo_root/macsmith.sh" _atomic_write_preserving_mode)"
+  eval "$(extract_function "$repo_root/macsmith.sh" _rotate_backups)"
+  eval "$(extract_function "$repo_root/macsmith.sh" _resolve_dotfile)"
+  eval "$(extract_function "$repo_root/macsmith.sh" _refresh_zprofile_block)"
+  _refresh_zprofile_block "$repo_root/install.sh" >/dev/null 2>&1
+)
+if grep -q '^export KEEP_TOP=1$' "$refresh_home/.zprofile" \
+  && grep -q '^export KEEP_BOTTOM=1$' "$refresh_home/.zprofile" \
+  && grep -q '^# End macsmith managed block$' "$refresh_home/.zprofile"; then
+  pass "upgrade zprofile refresh keeps a non-UTF-8 zprofile intact"
+else
+  fail "upgrade zprofile refresh lost content of a non-UTF-8 zprofile"
+fi
+
+if grep -nE "(^|[^_A-Z=])(awk|sed) .*(FINAL PATH CLEANUP|USER CUSTOMIZATIONS)" \
+  "$repo_root/install.sh" "$repo_root/macsmith.sh" | grep -v 'LC_ALL=C' | grep -q .; then
+  fail "a zprofile/zshrc awk or sed runs without LC_ALL=C"
+else
+  pass "zprofile/zshrc awk and sed pin LC_ALL=C"
+fi
+
+cargo_bin="$tmp_root/cargo-bin"
+mkdir -p "$cargo_bin"
+cat >"$cargo_bin/cargo" <<'CARGO'
+#!/bin/sh
+if [ "$1 $2" = "install --list" ]; then
+  printf 'ripgrep v14.0.0:\n    rg\n'
+  printf 'mytool v0.1.0 (/Users/someone/src/mytool):\n    mytool\n'
+  printf 'gittool v0.2.0 (https://example.invalid/x/gittool#abc1234):\n    gittool\n'
+  exit 0
+fi
+printf '%s\n' "$*" >>"$CARGO_CALLS"
+echo "Ignored package \`$2\` as it is already installed"
+CARGO
+chmod +x "$cargo_bin/cargo"
+(
+  export CARGO_CALLS="$tmp_root/cargo-calls"
+  # shellcheck disable=SC2329  # called by the extracted function after eval
+  cargo() { "$cargo_bin/cargo" "$@"; }
+  : >"$CARGO_CALLS"
+  GREEN="" NC="" BLUE="" RED=""
+  # shellcheck disable=SC2329  # called by the extracted function after eval
+  _timeout() { shift; "$@"; }
+  eval "$(extract_function "$repo_root/macsmith.sh" _cargo_update_packages)"
+  _cargo_update_packages >/dev/null 2>&1
+)
+if [[ "$(<"$tmp_root/cargo-calls")" == "install ripgrep" ]]; then
+  pass "cargo update skips git and path installed crates"
+else
+  fail "cargo update touched non-registry crates: $(<"$tmp_root/cargo-calls")"
+fi
+
+for installer in install.sh dev-tools.sh; do
+  arg_home="$tmp_root/arg-home-${installer%.sh}"
+  mkdir -p "$arg_home"
+  HOME="$arg_home" zsh "$repo_root/$installer" --help >"$tmp_root/arg-help.out" 2>&1
+  help_rc=$?
+  HOME="$arg_home" zsh "$repo_root/$installer" --bogus >"$tmp_root/arg-bogus.out" 2>&1
+  bogus_rc=$?
+  if [[ $help_rc -eq 0 && $bogus_rc -eq 2 && -z "$(ls -A "$arg_home")" ]]; then
+    pass "$installer answers --help and rejects unknown arguments without installing"
+  else
+    fail "$installer argument handling (help=$help_rc bogus=$bogus_rc)"
+  fi
+done
+
+# Symlinked dotfiles: the link survives and the content lands in the target.
+link_check() {
+  local label="$1" home="$2" rc="$3" want_rc="$4"
+  if [[ -L "$home/.zshrc" && "$rc" == "$want_rc" ]]; then return 0; fi
+  fail "$label (rc=$rc want=$want_rc)"
+  return 1
+}
+for writer in install.sh:_atomic_write_dotfile macsmith.sh:_atomic_write_preserving_mode; do
+  wfile="${writer%%:*}" wfn="${writer##*:}"
+  sym_home="$tmp_root/sym-$wfile"
+  mkdir -p "$sym_home/dotfiles"
+  print -r -- old >"$sym_home/dotfiles/zshrc"
+  chmod 640 "$sym_home/dotfiles/zshrc"
+  ln -s "$sym_home/dotfiles/zshrc" "$sym_home/.zshrc"
+  run_writer() {
+    (
+      typeset -ga TMP_FILES=() _UPGRADE_TMP_FILES=()
+      RED="" NC=""
+      eval "$(extract_function "$repo_root/$wfile" _resolve_dotfile)"
+      [[ "$wfile" == install.sh ]] && eval "$(extract_function "$repo_root/install.sh" _atomic_write)"
+      [[ "$wfile" == macsmith.sh ]] || true
+      eval "$(extract_function "$repo_root/$wfile" "$wfn")"
+      print -r -- "$1" | "$wfn" "$HOME/.zshrc"
+    ) 2>/dev/null
+  }
+  HOME="$sym_home" run_writer new; rc=$?
+  if link_check "$wfile keeps a symlinked zshrc a link" "$sym_home" "$rc" 0 \
+    && [[ "$(<"$sym_home/dotfiles/zshrc")" == new ]] \
+    && [[ "$(stat -f '%Lp' "$sym_home/dotfiles/zshrc")" == 640 ]]; then
+    pass "$wfile writes through a symlinked dotfile and keeps the link"
+  else
+    fail "$wfile symlink write (content=$(<"$sym_home/dotfiles/zshrc"))"
+  fi
+
+  chmod 444 "$sym_home/dotfiles/zshrc"
+  HOME="$sym_home" run_writer changed; rc=$?
+  if link_check "$wfile read-only target" "$sym_home" "$rc" 1 \
+    && [[ "$(<"$sym_home/dotfiles/zshrc")" == new ]]; then
+    pass "$wfile refuses a read-only symlink target and changes nothing"
+  else
+    fail "$wfile read-only symlink target"
+  fi
+  chmod 644 "$sym_home/dotfiles/zshrc"
+
+  rm -f "$sym_home/.zshrc"
+  ln -s "$sym_home/dotfiles/missing" "$sym_home/.zshrc"
+  HOME="$sym_home" run_writer changed; rc=$?
+  if link_check "$wfile dangling symlink" "$sym_home" "$rc" 1 \
+    && [[ ! -e "$sym_home/dotfiles/missing" ]] \
+    && [[ -z "$(print -rl -- "$sym_home"/dotfiles/.macsmith*(N) "$sym_home"/dotfiles/*macsmith.*(N))" ]]; then
+    pass "$wfile refuses a dangling dotfile symlink and creates nothing"
+  else
+    fail "$wfile dangling symlink"
+  fi
+done
+
+uninst_link="$tmp_root/uninstall-link"
+mkdir -p "$uninst_link/dotfiles"
+cat >"$uninst_link/dotfiles/zprofile" <<'ZPROFILE'
+export KEEP_ME=1
+# ==================== FINAL PATH CLEANUP (FOR .ZPROFILE) ====================
+export PATH="$HOME/.local/bin:$PATH"
+# End macsmith managed block
+ZPROFILE
+chmod 600 "$uninst_link/dotfiles/zprofile"
+ln -s "$uninst_link/dotfiles/zprofile" "$uninst_link/.zprofile"
+HOME="$uninst_link" NO_COLOR=1 bash "$repo_root/scripts/uninstall-macsmith.sh" --yes >/dev/null 2>&1
+if [[ -L "$uninst_link/.zprofile" ]] \
+  && grep -q '^export KEEP_ME=1$' "$uninst_link/dotfiles/zprofile" \
+  && [[ "$(stat -f '%Lp' "$uninst_link/dotfiles/zprofile")" == 600 ]] \
+  && ! grep -q 'FINAL PATH CLEANUP' "$uninst_link/dotfiles/zprofile"; then
+  pass "uninstall strips a symlinked zprofile in place and keeps the link"
+else
+  fail "uninstall replaced or skipped a symlinked zprofile"
+fi
+
+uninst_dangling="$tmp_root/uninstall-dangling"
+mkdir -p "$uninst_dangling"
+ln -s "$uninst_dangling/missing" "$uninst_dangling/.zprofile"
+HOME="$uninst_dangling" NO_COLOR=1 bash "$repo_root/scripts/uninstall-macsmith.sh" --yes >/dev/null 2>&1
+dangling_rc=$?
+if [[ -L "$uninst_dangling/.zprofile" && ! -e "$uninst_dangling/missing" && $dangling_rc -ne 0 ]]; then
+  pass "uninstall reports a dangling zprofile symlink and changes nothing"
+else
+  fail "uninstall with a dangling zprofile symlink (rc=$dangling_rc)"
+fi
+
+nix_home="$tmp_root/nix-link"
+mkdir -p "$nix_home/dotfiles"
+printf 'export A=1\n# BEGIN Nix macOS Maintenance Hook\nx\n# END Nix macOS Maintenance Hook\n' >"$nix_home/dotfiles/zshrc"
+chmod 600 "$nix_home/dotfiles/zshrc"
+ln -s "$nix_home/dotfiles/zshrc" "$nix_home/.zshrc"
+ln -s "$nix_home/dotfiles/gone" "$nix_home/.zprofile"
+nix_funcs="$tmp_root/nix-funcs.sh"
+for fn in _log_info _log_success _log_warning _has_marker _resolve_real_file _remove_marker_block _add_nix_hook; do
+  extract_function "$repo_root/scripts/nix-macos-maintenance.sh" "$fn"
+done >"$nix_funcs"
+HOME="$nix_home" bash -c '
+  set -euo pipefail
+  RED="" GREEN="" YELLOW="" BLUE="" NC=""
+  NIX_MARKER_START="# BEGIN Nix macOS Maintenance Hook"
+  NIX_MARKER_END="# END Nix macOS Maintenance Hook"
+  ZPROFILE="$HOME/.zprofile"
+  . "$1"
+  _remove_marker_block "$HOME/.zshrc"
+  if _add_nix_hook; then exit 9; fi
+' _ "$nix_funcs" >/dev/null 2>&1
+nix_rc=$?
+if [[ $nix_rc -eq 0 && -L "$nix_home/.zshrc" && -L "$nix_home/.zprofile" \
+  && ! -e "$nix_home/dotfiles/gone" ]] \
+  && [[ "$(stat -f '%Lp' "$nix_home/dotfiles/zshrc")" == 600 ]] \
+  && ! grep -q 'Nix macOS Maintenance Hook' "$nix_home/dotfiles/zshrc" \
+  && grep -q '^export A=1$' "$nix_home/dotfiles/zshrc"; then
+  pass "nix maintenance edits a symlinked zshrc in place and refuses a dangling zprofile"
+else
+  fail "nix maintenance symlink handling (rc=$nix_rc)"
+fi
+
+rot_home="$tmp_root/rotate-home"
+mkdir -p "$rot_home"
+print -r -- 'export ORIGINAL=1' >"$rot_home/.zprofile.backup.20240101_000000-1"
+for n in {1..8}; do
+  printf '# ==== FINAL PATH CLEANUP (FOR .ZPROFILE) ====\n' >"$rot_home/.zprofile.backup.2025010${n}_000000-1"
+done
+(
+  export HOME="$rot_home"
+  eval "$(extract_function "$repo_root/install.sh" _rotate_zprofile_backups)"
+  _rotate_zprofile_backups
+)
+rot_left=("$rot_home"/.zprofile.backup.*(N))
+if (( ${#rot_left[@]} == 6 )) && [[ -f "$rot_home/.zprofile.backup.20240101_000000-1" ]] \
+  && [[ -f "$rot_home/.zprofile.backup.20250108_000000-1" ]] && [[ ! -f "$rot_home/.zprofile.backup.20250103_000000-1" ]]; then
+  pass "zprofile backups are rotated and the pre-macsmith original is kept"
+else
+  fail "zprofile backup rotation (${#rot_left[@]} left)"
+fi
+
+go_home="$tmp_root/go-block-home"
+mkdir -p "$go_home"
+{
+  print -r -- 'alias fmt="printf \"a\\tb\\n\""'
+  print -r -- 'export TERMCAP_X="line1\nline2"'
+  print -r -- '# Managed by macsmith - Go configuration'
+  print -r -- 'export GOROOT="/opt/homebrew/opt/go/libexec"'
+  # shellcheck disable=SC2016
+  print -r -- 'export PATH="$GOROOT/bin:$PATH"'
+  print -r -- 'export KEEP_AFTER=1'
+} >"$go_home/.zprofile"
+cp "$go_home/.zprofile" "$tmp_root/go-zprofile.orig"
+(
+  export HOME="$go_home"
+  RED="" NC=""
+  eval "$(extract_function "$repo_root/macsmith.sh" _resolve_dotfile)"
+  eval "$(extract_function "$repo_root/macsmith.sh" _rotate_backups)"
+  eval "$(extract_function "$repo_root/macsmith.sh" _remove_go_permanent)"
+  _remove_go_permanent >/dev/null 2>&1
+)
+if grep -qxF 'alias fmt="printf \"a\\tb\\n\""' "$go_home/.zprofile" \
+  && grep -qxF 'export TERMCAP_X="line1\nline2"' "$go_home/.zprofile" \
+  && grep -qxF 'export KEEP_AFTER=1' "$go_home/.zprofile" \
+  && ! grep -q 'GOROOT' "$go_home/.zprofile" \
+  && [[ "$(wc -l <"$go_home/.zprofile" | tr -d ' ')" == 3 ]]; then
+  pass "removing the legacy Go block keeps backslash sequences in other zprofile lines"
+else
+  fail "legacy Go block removal rewrote other zprofile lines"
+fi
+
+go_link="$tmp_root/go-link-home"
+mkdir -p "$go_link/dotfiles"
+# shellcheck disable=SC2016
+printf 'export KEEP=1\n# Managed by macsmith - Go configuration\nexport GOROOT=/x\nexport PATH="$GOROOT/bin:$PATH"\n' >"$go_link/dotfiles/zprofile"
+chmod 600 "$go_link/dotfiles/zprofile"
+ln -s "$go_link/dotfiles/zprofile" "$go_link/.zprofile"
+(
+  export HOME="$go_link"
+  GREEN="" BLUE="" YELLOW="" RED="" NC=""
+  eval "$(extract_function "$repo_root/macsmith.sh" _resolve_dotfile)"
+  eval "$(extract_function "$repo_root/macsmith.sh" _rotate_backups)"
+  eval "$(extract_function "$repo_root/macsmith.sh" _remove_go_permanent)"
+  _remove_go_permanent >/dev/null 2>&1
+)
+if [[ -L "$go_link/.zprofile" && "$(stat -f '%Lp' "$go_link/dotfiles/zprofile")" == 600 ]] \
+  && ! grep -q GOROOT "$go_link/dotfiles/zprofile" && grep -qx 'export KEEP=1' "$go_link/dotfiles/zprofile"; then
+  pass "removing the Go block through a symlinked zprofile keeps the link and the file mode"
+else
+  fail "Go block removal changed a symlinked zprofile's link or mode"
+fi
+
+if grep -nE 'sudo( -n)?( -H)? (port|nix|nix-collect-garbage|nix-store)\b' \
+  "$repo_root/macsmith.sh" "$repo_root/scripts/nix-macos-maintenance.sh" \
+  | grep -vE '^[^:]+:[0-9]+:[[:space:]]*(#|echo)|echo |_log_|macports +sudo' | grep -q .; then
+  fail "a root command is resolved through the user's PATH (sudo port/nix without an absolute path)"
+else
+  pass "sudo runs MacPorts and Nix by absolute path"
+fi
+
+harvest_dir="$(mktemp -d)"
+cat >"$harvest_dir/zshrc" <<'RC'
+alias ll='ls -l'
+alias gl="git log \
+  --oneline \
+  --graph"
+export MULTI="line one
+line two"
+export API_TOKEN=abc
+export SECRET_MULTI="a
+b"
+greet() {
+  export INSIDE=1
+  alias inner=ls
+}
+export LAST=1
+RC
+(
+  eval "$(sed -n '/^_harvest_statements() {/,/^}/p' "$repo_root/install.sh")"
+  _harvest_statements "$harvest_dir/zshrc" "$harvest_dir/out" "$harvest_dir/sens" "$harvest_dir/unparsed"
+  print -r -- "$_HARVEST_SENSITIVE_COUNT" >"$harvest_dir/sens_count"
+)
+# shellcheck disable=SC1003
+if grep -qxF 'alias gl="git log \' "$harvest_dir/out" \
+  && grep -qxF '  --graph"' "$harvest_dir/out" \
+  && grep -qxF 'export MULTI="line one' "$harvest_dir/out" \
+  && grep -qxF 'line two"' "$harvest_dir/out" \
+  && grep -qxF 'export LAST=1' "$harvest_dir/out" \
+  && zsh -n "$harvest_dir/out"; then
+  pass "harvest keeps continued aliases and multi-line quoted exports whole"
+else
+  fail "harvest split a continued alias or multi-line export"
+fi
+if grep -q 'INSIDE\|inner\|greet' "$harvest_dir/out"; then
+  fail "harvest copied part of a function into zshrc.local"
+else
+  pass "harvest leaves functions and their bodies out"
+fi
+if grep -q 'API_TOKEN\|SECRET_MULTI\|^b"' "$harvest_dir/out" \
+  || [[ "$(cat "$harvest_dir/sens_count")" != 2 ]]; then
+  fail "harvest let a multi-line secret-shaped export through"
+else
+  pass "harvest keeps multi-line secret-shaped exports out"
+fi
+printf 'export FIRST=1\nalias bad="never closed\nexport AFTER=1\n' >"$harvest_dir/zshrc2"
+(
+  eval "$(sed -n '/^_harvest_statements() {/,/^}/p' "$repo_root/install.sh")"
+  _harvest_statements "$harvest_dir/zshrc2" "$harvest_dir/out2" "$harvest_dir/sens2" "$harvest_dir/unparsed2"
+)
+if grep -qxF 'export FIRST=1' "$harvest_dir/out2" && ! grep -q 'AFTER\|never closed' "$harvest_dir/out2" \
+  && grep -q 'never closed' "$harvest_dir/unparsed2"; then
+  pass "harvest stops at an unparseable statement and leaves the rest in the backup"
+else
+  fail "harvest copied part of an unterminated statement"
+fi
+
+clean_home="$(mktemp -d)"
+mkdir -p "$clean_home/pyenv/versions/3.11.9" "$clean_home/pyenv/versions/3.13.1" \
+  "$clean_home/pyenv/versions/3.11.9/envs/proj" "$clean_home/pyenv/versions/myvenv" \
+  "$clean_home/pyenv/versions/linkenv" "$clean_home/pyenv/versions/keepme"
+: >"$clean_home/pyenv/versions/linkenv/pyvenv.cfg"
+(
+  export HOME="$clean_home" PYENV_ROOT="$clean_home/pyenv" GREEN="" RED="" NC=""
+  # shellcheck disable=SC2329
+  pyenv() {
+    case "$1" in
+      versions) printf '%s\n' 3.11.9 3.11.9/envs/proj 3.13.1 myvenv linkenv keepme ;;
+      uninstall) rm -rf "$PYENV_ROOT/versions/$3" ;;
+    esac
+  }
+  MACSMITH_PYENV_KEEP="keepme"
+  eval "$(extract_function "$repo_root/macsmith.sh" _pyenv_remove_all_but)"
+  _pyenv_remove_all_but 3.13.1 >/dev/null 2>&1
+)
+if [[ ! -d "$clean_home/pyenv/versions/3.11.9" && -d "$clean_home/pyenv/versions/3.13.1" \
+  && -d "$clean_home/pyenv/versions/keepme" && -f "$clean_home/pyenv/versions/linkenv/pyvenv.cfg" ]]; then
+  pass "MACSMITH_CLEAN_PYENV=1 removes old interpreters but keeps virtualenvs"
+else
+  fail "MACSMITH_CLEAN_PYENV=1 removed a virtualenv or kept an old interpreter"
+fi
+mkdir -p "$clean_home/.rubies"
+rc_out="$(
+  export HOME="$clean_home" GREEN="" RED="" NC=""
+  eval "$(extract_function "$repo_root/macsmith.sh" _chruby_remove_all_but)"
+  _chruby_remove_all_but ruby-3.4.7 2>&1
+  print -r -- "rc=$?"
+)"
+if [[ "$rc_out" == *"rc=0"* && "$rc_out" != *"no matches found"* ]]; then
+  pass "MACSMITH_CLEAN_CHRUBY=1 copes with an empty ~/.rubies"
+else
+  fail "MACSMITH_CLEAN_CHRUBY=1 failed with no ruby-* directory: $rc_out"
+fi
+mkdir -p "$clean_home/.rubies/ruby-3.3.0" "$clean_home/.rubies/ruby-3.4.7"
+(
+  export HOME="$clean_home" GREEN="" RED="" NC=""
+  eval "$(extract_function "$repo_root/macsmith.sh" _chruby_remove_all_but)"
+  _chruby_remove_all_but ruby-3.4.7 >/dev/null 2>&1
+)
+if [[ ! -d "$clean_home/.rubies/ruby-3.3.0" && -d "$clean_home/.rubies/ruby-3.4.7" ]]; then
+  pass "MACSMITH_CLEAN_CHRUBY=1 removes only the other rubies"
+else
+  fail "MACSMITH_CLEAN_CHRUBY=1 removed the wrong rubies"
 fi
 
 if [[ $failures -ne 0 ]]; then

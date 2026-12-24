@@ -107,14 +107,17 @@ jobs:
           grep -qE '^[A-Za-z][A-Za-z0-9_.-]*[[:space:]]+(OK|WARN|Not installed)' verify.txt \
             || { echo "::error::verify output format"; exit 1; }
           grep -q 'Summary:' verify.txt || { echo "::error::verify has no summary"; exit 1; }
-          zsh -lc 'macsmith versions' 2>&1 | grep -q 'TOOL VERSIONS' \
+          zsh -lc 'macsmith versions' > versions.txt 2>&1 || true
+          grep -q 'TOOL VERSIONS' versions.txt \
             || { echo "::error::versions failed"; exit 1; }
           zsh -lc 'macsmith doctor' 2>&1 | tee doctor.txt
           grep -qiE 'check|version|Homebrew|PATH' doctor.txt \
             || { echo "::error::doctor produced no diagnostics"; exit 1; }
-          zsh -lc 'macsmith --help' 2>&1 | grep -qE 'update|verify|versions' \
+          zsh -lc 'macsmith --help' > help.txt 2>&1 || true
+          grep -qE 'update|verify|versions' help.txt \
             || { echo "::error::help output"; exit 1; }
-          zsh -lc 'macsmith bogus-command' 2>&1 | grep -qiE 'unknown command|usage' \
+          zsh -lc 'macsmith bogus-command' > bogus.txt 2>&1 || true
+          grep -qiE 'unknown command|usage' bogus.txt \
             || { echo "::error::unknown-command handling"; exit 1; }
           echo "commands OK"
 
@@ -125,7 +128,8 @@ jobs:
           zsh -lc 'uninstall-nix-macos --dry-run' 2>&1 | tee un.txt
           [ -s un.txt ] || { echo "::error::uninstall-nix-macos --dry-run produced no output"; exit 1; }
           # ignore [DRY ] preview lines
-          if grep -iE 'deleteVolume|Deleting APFS|Deleted volume|Erasing' un.txt | grep -qvF '[DRY ]'; then
+          grep -iE 'deleteVolume|Deleting APFS|Deleted volume|Erasing' un.txt > un-hits.txt || true
+          if grep -qvF '[DRY ]' un-hits.txt; then
             echo "::error::dry-run appears to have performed a destructive action"
             exit 1
           fi
@@ -143,9 +147,11 @@ jobs:
       - name: dev-tools.sh dry modes (detection only, installs nothing)
         run: |
           chmod +x dev-tools.sh
-          ./dev-tools.sh test  2>&1 | grep -qiE 'Testing Tool Detection|Found:|Missing:' \
+          ./dev-tools.sh test > dt-test.txt 2>&1 || true
+          grep -qiE 'Testing Tool Detection|Found:|Missing:' dt-test.txt \
             || { echo "::error::dev-tools.sh test mode"; exit 1; }
-          ./dev-tools.sh check 2>&1 | grep -qiE 'Checking Installed Tools|already installed|Would install' \
+          ./dev-tools.sh check > dt-check.txt 2>&1 || true
+          grep -qiE 'Checking Installed Tools|already installed|Would install' dt-check.txt \
             || { echo "::error::dev-tools.sh check mode"; exit 1; }
           echo "dev-tools detection OK"
 

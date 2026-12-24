@@ -567,6 +567,8 @@ _remove_go_permanent() {
   local marker="# Managed by macsmith - Go configuration"
   [[ -f "$zprofile" ]] || return 0
   grep -q "$marker" "$zprofile" 2>/dev/null || return 0
+  local real_zprofile
+  real_zprofile="$(_resolve_dotfile "$zprofile")" || return 1
 
   local backup="${zprofile}.backup-$(date +%Y%m%d%H%M%S)"
   if ! cp -p "$zprofile" "$backup"; then
@@ -577,12 +579,12 @@ _remove_go_permanent() {
   local temp_file old_umask mode
   old_umask="$(umask)"
   umask 077
-  if ! temp_file="$(mktemp "${zprofile}.macsmith.XXXXXX")"; then
+  if ! temp_file="$(mktemp "${real_zprofile}.macsmith.XXXXXX")"; then
     umask "$old_umask"
     return 1
   fi
   umask "$old_umask"
-  mode="$(stat -f '%Lp' "$zprofile" 2>/dev/null || true)"
+  mode="$(stat -f '%Lp' "$real_zprofile" 2>/dev/null || true)"
   local in_go_block=false
   while IFS= read -r line || [[ -n "$line" ]]; do
     if [[ "$line" == *"$marker"* ]]; then
@@ -600,13 +602,13 @@ _remove_go_permanent() {
       # Hit end of Go block, stop skipping
       in_go_block=false
     fi
-    echo "$line"
+    print -r -- "$line"
   done < "$zprofile" > "$temp_file"
   if [[ -n "$mode" ]] && ! chmod "$mode" "$temp_file"; then
     rm -f "$temp_file"
     return 1
   fi
-  if ! mv -f "$temp_file" "$zprofile"; then
+  if ! mv -f "$temp_file" "$real_zprofile"; then
     rm -f "$temp_file"
     return 1
   fi
@@ -948,6 +950,50 @@ _chruby_remove_ruby() {
   rm -rf "$HOME/.rubies/ruby-$1"
 }
 
+# MACSMITH_CLEAN_PYENV=1: remove every plain interpreter except the target and
+# MACSMITH_PYENV_KEEP. Virtualenvs are user data and stay.
+_pyenv_remove_all_but() {
+  local target="$1" keep_list_raw="${MACSMITH_PYENV_KEEP:-}" ver="" keep_ver="" keep_entry="" ver_dir=""
+  local -a versions_to_keep=("$target" "system")
+  keep_list_raw="${keep_list_raw//,/ }"
+  for keep_entry in ${=keep_list_raw}; do
+    versions_to_keep+=("$keep_entry")
+  done
+  echo "${GREEN}[pyenv]${NC} Removing old versions (keeping $target and any in MACSMITH_PYENV_KEEP)..."
+  while IFS= read -r ver; do
+    [[ -z "$ver" ]] && continue
+    (( ${versions_to_keep[(Ie)$ver]} )) && continue
+    ver_dir="${PYENV_ROOT:-$HOME/.pyenv}/versions/$ver"
+    if [[ "$ver" == */* || -L "$ver_dir" || -f "$ver_dir/pyvenv.cfg" ]]; then
+      echo "  keeping virtualenv $ver"
+      continue
+    fi
+    echo "  removing $ver"
+    pyenv uninstall -f "$ver" </dev/null || echo "  ${RED}WARNING:${NC} Failed to remove $ver"
+  done <<< "$(pyenv versions --bare 2>/dev/null)"
+  pyenv rehash 2>/dev/null || true
+}
+
+# MACSMITH_CLEAN_CHRUBY=1: remove every ruby-* directory except the target and
+# MACSMITH_CHRUBY_KEEP.
+_chruby_remove_all_but() {
+  setopt local_options null_glob
+  local target="$1" keep_list_raw="${MACSMITH_CHRUBY_KEEP:-}" dir="" keep_entry=""
+  local -a keep_versions=("$target")
+  keep_list_raw="${keep_list_raw//,/ }"
+  for keep_entry in ${=keep_list_raw}; do
+    [[ "$keep_entry" == ruby-* ]] || keep_entry="ruby-$keep_entry"
+    keep_versions+=("$keep_entry")
+  done
+  echo "${GREEN}[chruby]${NC} Removing old rubies (keeping $target and any in MACSMITH_CHRUBY_KEEP)..."
+  for dir in "$HOME/.rubies"/ruby-*; do
+    [[ -d "$dir" ]] || continue
+    (( ${keep_versions[(Ie)${dir##*/}]} )) && continue
+    echo "  removing ${dir##*/}"
+    rm -rf "$dir" || echo "  ${RED}WARNING:${NC} Failed to remove ${dir##*/}"
+  done
+}
+
 _chruby_prune_superseded() {
   local target="$1" active_root="${RUBY_ROOT:-}" installed="" protected="" dir=""
   [[ -n "$target" ]] || return 0
@@ -1215,8 +1261,9 @@ _cargo_update_packages() {
   
   echo "${GREEN}[Cargo]${NC} Upgrading globally installed packages..."
   
-  # Get list of installed packages
-  local installed_packages=$(cargo install --list 2>/dev/null | grep -E '^[a-z]' | awk '{print $1}')
+  # Only crates.io installs: git/path/alternate-registry entries carry "(source)" in the header
+  # and `cargo install <name>` would replace them with the crates.io crate of that name.
+  local installed_packages=$(cargo install --list 2>/dev/null | grep -E '^[a-z][^(]*:$' | awk '{print $1}')
   
   if [[ -z "$installed_packages" ]]; then
     echo "  ${BLUE}INFO:${NC} No globally installed cargo packages found"
@@ -1353,8 +1400,8 @@ _update_impl() {
       return $?
       ;;
     macports)
-      if ! command -v port >/dev/null 2>&1; then
-        echo "${RED}[MacPorts]${NC} not installed"; return 1
+      if [[ ! -x /opt/local/bin/port ]]; then
+        echo "${RED}[MacPorts]${NC} not installed (expected /opt/local/bin/port)"; return 1
       fi
       # Mirror the full-update path: MacPorts needs sudo, so skip in CI/non-
       # interactive mode instead of prompting (or failing on a missing tty).
@@ -1363,7 +1410,7 @@ _update_impl() {
         return 0
       fi
       echo "${GREEN}[MacPorts]${NC} selfupdate + upgrade outdated (sudo required)"
-      sudo port selfupdate && sudo port upgrade outdated
+      sudo /opt/local/bin/port selfupdate && sudo /opt/local/bin/port upgrade outdated
       return $?
       ;;
     node|nvm|npm)
@@ -1470,7 +1517,7 @@ _update_impl() {
         echo "${RED}[Nix]${NC} package upgrade failed" >&2
         nix_rc=1
       fi
-      if ! nix-collect-garbage 2>/dev/null && ! sudo -n nix-collect-garbage 2>/dev/null; then
+      if ! nix-collect-garbage 2>/dev/null && ! sudo -n /nix/var/nix/profiles/default/bin/nix-collect-garbage 2>/dev/null; then
         echo "${RED}[Nix]${NC} garbage collection failed" >&2
         nix_rc=1
       fi
@@ -1782,7 +1829,7 @@ EOF
     echo "  ${BLUE}INFO:${NC} To install MacPorts, run: 'sys-install'"
   fi
   
-  if command -v port >/dev/null 2>&1; then
+  if [[ -x /opt/local/bin/port ]]; then
     # Skip MacPorts in CI/CD environments (requires sudo)
     if _is_enabled "${CI:-}" || _is_enabled "${NONINTERACTIVE:-}"; then
       echo "${GREEN}[MacPorts]${NC} Skipped in CI/non-interactive mode (requires sudo)"
@@ -1793,7 +1840,7 @@ EOF
     
     local port_output=""
     local port_exit_code=0
-    port_output="$(sudo port -v selfupdate 2>&1)" || port_exit_code=$?
+    port_output="$(sudo /opt/local/bin/port -v selfupdate 2>&1)" || port_exit_code=$?
 
     if [[ $port_exit_code -eq 0 ]]; then
       # "Adding port" or "parsed: 2+" = real update; "parsed: 0/1" = re-parse only.
@@ -1816,7 +1863,7 @@ EOF
 
     local port_upgrade_output=""
     local port_upgrade_exit_code=0
-    port_upgrade_output="$(sudo port -N upgrade outdated 2>&1)" || port_upgrade_exit_code=$?
+    port_upgrade_output="$(sudo /opt/local/bin/port -N upgrade outdated 2>&1)" || port_upgrade_exit_code=$?
 
     if [[ $port_upgrade_exit_code -eq 0 ]]; then
       # Check if output indicates packages were actually upgraded
@@ -1833,8 +1880,8 @@ EOF
       echo "  ${RED}WARNING:${NC} Some MacPorts packages failed to upgrade (exit code: $port_upgrade_exit_code)"
     fi
     
-    sudo port reclaim -f --disable-reminders 2>/dev/null || port_errors+=("reclaim")
-    (cd /tmp && sudo port clean --all installed) 2>/dev/null || port_errors+=("clean")
+    sudo /opt/local/bin/port reclaim -f --disable-reminders 2>/dev/null || port_errors+=("reclaim")
+    (cd /tmp && sudo /opt/local/bin/port clean --all installed) 2>/dev/null || port_errors+=("clean")
     
     # Report summary of MacPorts issues
     if [[ ${#port_errors[@]} -gt 0 ]]; then
@@ -2197,30 +2244,7 @@ except Exception:
         echo "  ${BLUE}INFO:${NC} MACSMITH_CLEAN_PYENV=${MACSMITH_CLEAN_PYENV} keeps them; unset it to prune superseded patch releases"
       fi
     elif _is_enabled "${MACSMITH_CLEAN_PYENV:-}"; then
-      local keep_list_raw="${MACSMITH_PYENV_KEEP:-}"
-      keep_list_raw="${keep_list_raw//,/ }"
-      local versions_to_keep=("$pyenv_target" "system")
-
-      if [[ -n "$keep_list_raw" ]]; then
-        local keep_entry=""
-        for keep_entry in ${=keep_list_raw}; do
-          versions_to_keep+=("$keep_entry")
-        done
-      fi
-
-      echo "${GREEN}[pyenv]${NC} Removing old versions (keeping $pyenv_target and any in MACSMITH_PYENV_KEEP)..."
-      pyenv versions --bare 2>/dev/null | while read -r ver; do
-        [[ -z "$ver" ]] && continue
-        local should_keep=false
-        local keep_ver=""
-        for keep_ver in "${versions_to_keep[@]}"; do
-          [[ "$ver" == "$keep_ver" ]] && should_keep=true && break
-        done
-        [[ "$should_keep" == true ]] && continue
-        echo "  removing $ver"
-        pyenv uninstall -f "$ver" || echo "  ${RED}WARNING:${NC} Failed to remove $ver"
-      done
-      pyenv rehash 2>/dev/null || true
+      _pyenv_remove_all_but "$pyenv_target"
     else
       _pyenv_prune_superseded "$pyenv_target" "$pyenv_previous"
     fi
@@ -2488,34 +2512,7 @@ except Exception:
       if _is_disabled "${MACSMITH_CLEAN_CHRUBY:-}"; then
         echo "${GREEN}[chruby]${NC} Superseded-version cleanup is off (MACSMITH_CLEAN_CHRUBY=${MACSMITH_CLEAN_CHRUBY})"
       elif _is_enabled "${MACSMITH_CLEAN_CHRUBY:-}"; then
-        local keep_list_raw="${MACSMITH_CHRUBY_KEEP:-}"
-        keep_list_raw="${keep_list_raw//,/ }"
-        local keep_versions=("$chruby_target")
-
-        if [[ -n "$keep_list_raw" ]]; then
-          local keep_entry=""
-          for keep_entry in ${=keep_list_raw}; do
-            [[ "$keep_entry" == ruby-* ]] || keep_entry="ruby-$keep_entry"
-            keep_versions+=("$keep_entry")
-          done
-        fi
-
-        echo "${GREEN}[chruby]${NC} Removing old rubies (keeping $chruby_target and any in MACSMITH_CHRUBY_KEEP)..."
-        for dir in "$rubies_root"/ruby-*; do
-          [[ -d "$dir" ]] || continue
-          local ruby_version="${dir##*/}"
-          local should_keep=false
-          local keep_ver=""
-          for keep_ver in "${keep_versions[@]}"; do
-            if [[ "$ruby_version" == "$keep_ver" ]]; then
-              should_keep=true
-              break
-            fi
-          done
-          [[ "$should_keep" == true ]] && continue
-          echo "  removing $ruby_version"
-          rm -rf "$dir" || echo "  ${RED}WARNING:${NC} Failed to remove $ruby_version"
-        done
+        _chruby_remove_all_but "$chruby_target"
       else
         _chruby_prune_superseded "$chruby_target"
       fi
@@ -3021,7 +3018,7 @@ except Exception:
     if [[ $gc_exit_code -ne 0 ]]; then
       # Retry classic Nix cleanup only with cached sudo credentials.
       gc_exit_code=0
-      gc_output=$(sudo -n nix-collect-garbage 2>&1) || gc_exit_code=$?
+      gc_output=$(sudo -n /nix/var/nix/profiles/default/bin/nix-collect-garbage 2>&1) || gc_exit_code=$?
     fi
     if [[ $gc_exit_code -eq 0 ]]; then
       local freed_space
@@ -3041,7 +3038,7 @@ except Exception:
     # interactive sudo (-n) so it never prompts mid-update.
     if nix store optimise 2>/dev/null; then
       echo "  Nix store optimised successfully"
-    elif sudo -n nix-store --optimise 2>/dev/null; then
+    elif sudo -n /nix/var/nix/profiles/default/bin/nix-store --optimise 2>/dev/null; then
       echo "  Nix store optimised successfully (via sudo)"
     else
       echo "  ${BLUE}INFO:${NC} Nix store optimisation skipped (needs sudo)"
@@ -3056,7 +3053,7 @@ except Exception:
       # Run preview (dry-run) to check target version
       local upgrade_preview
       # Skip the version check when sudo credentials are not cached.
-      upgrade_preview=$(sudo -n -H nix upgrade-nix --dry-run --profile /nix/var/nix/profiles/default 2>&1 || echo "")
+      upgrade_preview=$(sudo -n -H /nix/var/nix/profiles/default/bin/nix upgrade-nix --dry-run --profile /nix/var/nix/profiles/default 2>&1 || echo "")
       
       if [[ -n "$upgrade_preview" ]]; then
         # Parse target version from preview output
@@ -4152,8 +4149,30 @@ _rotate_backups() {
   return 0
 }
 
+# Print the file a dotfile really lives in, so a symlinked dotfile stays a
+# symlink and the content is written to its target. Fails, changing nothing,
+# when the link is dangling or the target cannot be replaced.
+_resolve_dotfile() {
+  local p="$1" r
+  if [[ ! -L "$p" ]]; then
+    print -r -- "$p"
+    return 0
+  fi
+  r="${p:A}"
+  if [[ ! -f "$r" ]]; then
+    echo "ERROR: $p is a symlink to $r, which is not an existing file; leaving it unchanged" >&2
+    return 1
+  fi
+  if [[ ! -w "$r" || ! -w "${r:h}" ]]; then
+    echo "ERROR: $p points to $r, which cannot be written; leaving it unchanged" >&2
+    return 1
+  fi
+  print -r -- "$r"
+}
+
 _atomic_write_preserving_mode() {
-  local target="$1"
+  local target
+  target="$(_resolve_dotfile "$1")" || return 1
   local dir="${target:h}" tmp="" old_umask mode=""
   [[ -d "$dir" ]] || mkdir -p "$dir" || return 1
   [[ -e "$target" ]] && mode="$(stat -f '%Lp' "$target" 2>/dev/null || true)"
@@ -4189,7 +4208,7 @@ _refresh_zprofile_block() {
   [[ -f "$src" ]] || return 0
 
   local block
-  block="$(awk '
+  block="$(LC_ALL=C awk '
     /^# =+ FINAL PATH CLEANUP \(FOR \.ZPROFILE\) =+/ { grab = 1 }
     grab { print }
     grab && /^# End macsmith managed block$/ { exit }
@@ -4206,11 +4225,14 @@ _refresh_zprofile_block() {
   # user's .zprofile can't start (or fail to close) the strip.
   local existing=""
   if [[ -f "$zprofile" ]]; then
-    existing="$(awk '
+    if ! existing="$(LC_ALL=C awk '
       /^# =+ FINAL PATH CLEANUP \(FOR \.ZPROFILE\) =+$/ { skip = 1; next }
       skip && /^# End macsmith managed block$/ { skip = 0; next }
       !skip { print }
-    ' "$zprofile")"
+    ' "$zprofile")"; then
+      echo "  ${YELLOW}WARN:${NC} could not read ~/.zprofile; left it unchanged"
+      return 1
+    fi
   fi
 
   # Restore install.sh's single blank line before the managed marker.
@@ -4321,7 +4343,10 @@ _self_upgrade() {
   fi
 
   local tmp_dir=""
-  tmp_dir="$(mktemp -d)"
+  if ! tmp_dir="$(mktemp -d)" || [[ -z "$tmp_dir" || ! -d "$tmp_dir" ]]; then
+    echo "${RED}❌ Could not create a temporary directory (disk full?)${NC}"
+    return 1
+  fi
   # Register upgrade files with script-level cleanup to avoid zsh local traps.
   _UPGRADE_TMP_DIR="$tmp_dir"
 
@@ -4454,7 +4479,13 @@ _self_upgrade() {
       else
         _rotate_backups "$zshrc"
         if grep -q "# USER CUSTOMIZATIONS" "$zshrc" 2>/dev/null; then
-          user_section="$(sed -n '/^# USER CUSTOMIZATIONS/,$p' "$zshrc" | tail -n +2)"
+          if ! user_section="$(LC_ALL=C sed -n '/^# USER CUSTOMIZATIONS/,$p' "$zshrc")"; then
+            echo "  ${RED}Failed: could not read USER CUSTOMIZATIONS from ~/.zshrc (original left unchanged)${NC}"
+            upgrade_failed=true
+            zshrc_ready=false
+            failed_artifacts+=("$zshrc_backup")
+          fi
+          user_section="$(printf '%s\n' "$user_section" | tail -n +2)"
         fi
         if [[ -n "$user_section" ]]; then
           if ! printf '%s' "$new_zshrc_content" | grep -q "# USER CUSTOMIZATIONS"; then
@@ -4894,6 +4925,7 @@ _print_main_help() {
   echo "  verify              - Verify installed tools and their versions"
   echo "  versions            - Display detailed version info for all tools"
   echo "  doctor              - Diagnose common setup issues (read-only)"
+  echo "  version             - Print the installed macsmith version (also --version)"
   echo "  upgrade             - Update macsmith itself (checksum + provenance verified)"
   echo "  install             - Re-run install.sh (tweak profiles, pick up core updates)"
   echo "  dev-tools           - Re-run dev-tools.sh (add/remove language toolchains)"
@@ -4950,6 +4982,13 @@ case "${1:-}" in
     ;;
   doctor)
     doctor
+    ;;
+  version|--version|-v)
+    if [[ -f "$DATA_DIR/version" ]]; then
+      echo "macsmith $(<"$DATA_DIR/version")"
+    else
+      echo "macsmith (version unknown)"
+    fi
     ;;
   uninstall-profile)
     uninstall_profile "${@:2}"
