@@ -2,7 +2,8 @@
 # uninstall-macsmith.sh — remove macsmith artifacts from your home directory.
 #
 # Removes only what macsmith installed:
-#   - ~/.local/bin/macsmith, uninstall-nix-macos, setup-github, uninstall-macsmith
+#   - ~/.local/bin/macsmith, uninstall-nix-macos, setup-github, macsmith-harden, brew-cooldown, uninstall-macsmith
+#   - The Homebrew delay, when it is on (brew-cooldown off)
 #   - ~/.local/share/macsmith/ (install-state, version, script copies)
 #   - The "Managed by macsmith" PATH block in ~/.zprofile (backup first)
 #   - Optionally: restores ~/.zshrc from the oldest non-macsmith-managed backup
@@ -13,6 +14,7 @@
 #   - Language toolchains (pyenv/nvm/chruby/rustup/swiftly/go/...)
 #   - ~/.zshrc.local and any other user-created files
 #   - Language state dirs (~/.nvm, ~/.pyenv, ~/.rustup, ...)
+#   - What 'macsmith harden' set in other programs ('macsmith harden off <step>' takes it back, before this script)
 #
 # --dry-run prints every intended action without changing anything.
 # --yes skips confirmation prompts (read the script before using this).
@@ -53,14 +55,16 @@ Usage: uninstall-macsmith.sh [--dry-run] [--yes]
   -h, --help  Show this help.
 
 Removes macsmith artifacts from your home directory:
-  - ~/.local/bin/macsmith + bundled uninstallers
+  - ~/.local/bin/macsmith + bundled uninstallers and helpers
+  - The Homebrew delay, when it is on (brew-cooldown off)
   - ~/.local/share/macsmith/
   - The "Managed by macsmith" PATH block from ~/.zprofile (with backup)
   - Optionally: restores ~/.zshrc from the oldest non-macsmith-managed backup
   - Optionally: removes ~/.config/starship.toml
 
 Does NOT touch: Homebrew, formulae, language toolchains, ~/.zshrc.local,
-or any user-created files.
+or any user-created files. What 'macsmith harden' set in other programs stays;
+run 'macsmith harden off <step>' first to take it back.
 USAGE
       exit 0
       ;;
@@ -148,6 +152,8 @@ safe_rm() {
     "$LOCAL_BIN/uninstall-nix-macos") ;;
     "$LOCAL_BIN/uninstall-macsmith") ;;
     "$LOCAL_BIN/setup-github") ;;
+    "$LOCAL_BIN/macsmith-harden") ;;
+    "$LOCAL_BIN/brew-cooldown") ;;
     "$DATA_DIR"|"$DATA_DIR"/*) ;;
     "$STARSHIP_CONFIG") ;;
     *)
@@ -179,6 +185,8 @@ cat <<EOF
        - macsmith
        - uninstall-nix-macos (if installed)
        - setup-github (if installed)
+       - macsmith-harden (if installed)
+       - brew-cooldown (if installed; turned off first when it is on)
        - uninstall-macsmith (this script — removed last)
   2. Remove $DATA_DIR
   3. Strip the "Managed by macsmith" block from $ZPROFILE (backup first)
@@ -190,6 +198,8 @@ NOT removed:
   - Language toolchains (pyenv, nvm, chruby, rustup, swiftly, go, …)
   - ~/.zshrc.local and any other files you created
   - Language state dirs (~/.nvm, ~/.pyenv, ~/.rustup, …)
+  - What 'macsmith harden' set in other programs. To take that back, answer no
+    here and run 'macsmith harden off <step>' first ('macsmith harden status')
 
 Mode: dry-run=${DRY_RUN}, assume-yes=${ASSUME_YES}
 EOF
@@ -204,6 +214,15 @@ log_section "1. Removing macsmith binaries"
 safe_rm "$LOCAL_BIN/macsmith" || ERRORS=$((ERRORS + 1))
 safe_rm "$LOCAL_BIN/uninstall-nix-macos" || ERRORS=$((ERRORS + 1))
 safe_rm "$LOCAL_BIN/setup-github" || ERRORS=$((ERRORS + 1))
+safe_rm "$LOCAL_BIN/macsmith-harden" || ERRORS=$((ERRORS + 1))
+# Homebrew reads its package list from brew-cooldown's folder, so without the program it would never see a new version.
+if [[ -x "$LOCAL_BIN/brew-cooldown" && "$("$LOCAL_BIN/brew-cooldown" status 2>/dev/null || true)" == On* ]] &&
+  ! run "$LOCAL_BIN/brew-cooldown" off; then
+  log_err "Could not turn the Homebrew delay off; keeping $LOCAL_BIN/brew-cooldown. Run 'brew-cooldown off' yourself."
+  ERRORS=$((ERRORS + 1))
+else
+  safe_rm "$LOCAL_BIN/brew-cooldown" || ERRORS=$((ERRORS + 1))
+fi
 # uninstall-macsmith (self) is handled at the very end.
 
 # 2. Data dir

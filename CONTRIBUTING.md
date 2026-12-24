@@ -9,7 +9,7 @@ Run these before opening a PR:
 ```bash
 ./quick-test.sh
 zsh -n bootstrap.sh install.sh dev-tools.sh macsmith.sh zsh.sh
-bash -n scripts/nix-macos-maintenance.sh scripts/uninstall-nix-macos.sh scripts/uninstall-macsmith.sh
+bash -n scripts/*.sh
 zsh -n quick-test.sh tests/*.zsh
 # ShellCheck — same flags + exclusion list CI uses (checks.yml). Outputs nothing on a clean tree.
 shellcheck -s bash -S info \

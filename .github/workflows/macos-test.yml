@@ -81,6 +81,8 @@ jobs:
           check '[ -x "$HOME/.local/bin/uninstall-macsmith" ]'                 'uninstall-macsmith installed'
           check '[ -x "$HOME/.local/bin/uninstall-nix-macos" ]'                'uninstall-nix-macos installed'
           check '[ -x "$HOME/.local/bin/setup-github" ]'                       'setup-github installed'
+          check '[ -x "$HOME/.local/bin/macsmith-harden" ]'                    'macsmith-harden installed'
+          check '[ -x "$HOME/.local/bin/brew-cooldown" ]'                      'brew-cooldown installed'
           check 'grep -q "FINAL PATH CLEANUP (FOR .ZPROFILE)" "$HOME/.zprofile"' '.zprofile managed PATH block'
           check 'grep -q "macsmith_bin" "$HOME/.zshrc"'                        '.zshrc macsmith aliases'
           check 'grep -q "starship init zsh" "$HOME/.zshrc"'                   '.zshrc starship init'

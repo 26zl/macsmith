@@ -408,6 +408,7 @@ if [[ -x "$macsmith_bin" ]]; then
   alias dev-tools="$macsmith_bin dev-tools"
   alias doctor="$macsmith_bin doctor"
   alias uninstall-profile="$macsmith_bin uninstall-profile"
+  alias harden="$macsmith_bin harden"
 fi
 # Alias the standalone uninstallers installed in ~/.local/bin.
 uninstall_nix_bin="$HOME/.local/bin/uninstall-nix-macos"
@@ -421,6 +422,15 @@ fi
 setup_github_bin="$HOME/.local/bin/setup-github"
 if [[ -x "$setup_github_bin" ]]; then
   alias setup-github="$setup_github_bin"
+fi
+
+# PACKAGE WAIT
+# uv has no setting for the tools that `uv tool` and uvx fetch, only this variable, so the wait that
+# `macsmith harden on packages` set is passed on here. Skip it once: UV_EXCLUDE_NEWER=false uvx <tool>
+if [[ -r "$HOME/.local/share/macsmith/package-wait-days" ]]; then
+  _uv_waits() { UV_EXCLUDE_NEWER="${UV_EXCLUDE_NEWER:-$(<"$HOME/.local/share/macsmith/package-wait-days") days}" command "$@"; }
+  uvx() { _uv_waits uvx "$@"; }
+  uv() { if [[ "${1:-}" == tool ]]; then _uv_waits uv "$@"; else command uv "$@"; fi; }
 fi
 
 # Swiftly

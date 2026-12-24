@@ -308,6 +308,7 @@ jobs:
           for required in install.sh dev-tools.sh bootstrap.sh zsh.sh macsmith.sh \
             scripts/nix-macos-maintenance.sh scripts/uninstall-nix-macos.sh \
             scripts/uninstall-macsmith.sh scripts/setup-github.sh \
+            scripts/macsmith-harden.sh scripts/brew-cooldown.sh \
             config/starship.toml config/profiles.conf VERSION; do
             test -f "$smoke_dir/$required" || {
               echo "Missing release file: $required" >&2
