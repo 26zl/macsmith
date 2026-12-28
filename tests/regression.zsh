@@ -1355,6 +1355,19 @@ else
   fail "uninstall with brew-cooldown on (rc=$gone_rc kept=$gone_kept left=$(ls "$gone_home/.local/bin" | tr '\n' ' '))"
 fi
 
+# Kotlin 2.5 prints a deprecation warning for the `kotlin` launcher before the version, and verify showed that line.
+kotlin_lines="$(
+  eval "$(extract_function "$repo_root/macsmith.sh" _first_version_line)"
+  print -rl -- "warning: the 'kotlin' executable is deprecated; use 'kotlinr' instead." "Kotlin version 2.5.0 (JRE 27.0.1.1)" | _first_version_line
+  print -r -- "Kotlin version 2.1.0 (JRE 21.0.2)" | _first_version_line
+)"
+if [[ "$kotlin_lines" == $'Kotlin version 2.5.0 (JRE 27.0.1.1)\nKotlin version 2.1.0 (JRE 21.0.2)' &&
+  "$(grep -c 'kotlin -version 2>&1 | _first_version_line' "$repo_root/macsmith.sh")" == 2 ]]; then
+  pass "verify and versions read the Kotlin version from the first line that is not a warning"
+else
+  fail "Kotlin version line: $kotlin_lines"
+fi
+
 if [[ $failures -ne 0 ]]; then
   print -ru2 -- "$failures regression test(s) failed"
   exit 1
