@@ -3372,6 +3372,12 @@ update() {
 # Time-limit version probes and detach stdin to prevent interactive hangs.
 _probe() { perl -e 'alarm shift; exec @ARGV' 10 "$@" </dev/null; }
 
+# First line of a version probe that is not a warning. Kotlin 2.5 prints a
+# deprecation notice for the `kotlin` launcher ahead of its version.
+_first_version_line() {
+  grep -v -i '^warning:' | head -n1
+}
+
 # Time-limit a network command with Perl's alarm.
 _timeout() { perl -e 'alarm shift; exec @ARGV' "$@"; }
 
@@ -3797,7 +3803,7 @@ verify() {
   for _tool in kotlin scala clojure gradle mvn groovy; do
     if command -v "$_tool" >/dev/null 2>&1; then
       case "$_tool" in
-        kotlin) _ver="$(_probe kotlin -version 2>&1 | head -n1)" ;;
+        kotlin) _ver="$(_probe kotlin -version 2>&1 | _first_version_line)" ;;
         gradle) _ver="$(_probe gradle --version 2>&1 | grep -E '^Gradle ' | head -n1)" ;;
         *)      _ver="$(_probe "$_tool" --version 2>/dev/null | head -n1)" ;;
       esac
@@ -4239,7 +4245,7 @@ versions() {
   for _tool in kotlin scala clojure gradle mvn groovy; do
     if command -v "$_tool" >/dev/null 2>&1; then
       case "$_tool" in
-        kotlin) _ver="$(_probe kotlin -version 2>&1 | head -n1)" ;;
+        kotlin) _ver="$(_probe kotlin -version 2>&1 | _first_version_line)" ;;
         gradle) _ver="$(_probe gradle --version 2>&1 | grep -E '^Gradle ' | head -n1)" ;;
         *)      _ver="$(_probe "$_tool" --version 2>/dev/null | head -n1)" ;;
       esac
